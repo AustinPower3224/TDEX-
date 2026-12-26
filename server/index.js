@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
-import { searchPools, poolByAddress, poolForToken, trades, tokenInfo, checkToken, networkOf } from './market.js';
+import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards } from './market.js';
 import fs from 'node:fs';
 import { db, dataDir } from './db.js';
 
@@ -64,6 +64,41 @@ app.get('/api/search', async (req) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return { pools: [] };
   return { pools: await searchPools(q) };
+});
+
+app.get('/api/boards/:chain', async (req) => {
+  const tab = ['trending', 'new', 'gainers', 'losers'].includes(req.query.tab) ? req.query.tab : 'trending';
+  return { chain: req.params.chain, tab, pools: await boards(req.params.chain, tab) };
+});
+
+app.get('/api/promoted', async () => {
+  const rows = db.prepare(`SELECT * FROM orders WHERE kind = 'info' AND paid_at IS NOT NULL
+    AND status IN ('approved','started','live','done') ORDER BY created_at DESC LIMIT 12`).all();
+  return rows.map((o) => {
+    const d = JSON.parse(o.details || '{}');
+    return {
+      chain: o.chain, tokenAddress: o.token_address, symbol: o.symbol, name: o.name,
+      logo: d.logo || null, description: d.description || '',
+      pool: null,
+    };
+  });
+});
+
+app.get('/api/tokens/:chain/:address', async (req) => {
+  networkOf(req.params.chain);
+  const [pools, info] = await Promise.all([
+    poolsForToken(req.params.chain, req.params.address),
+    tokenInfo(req.params.chain, req.params.address).catch(() => null),
+  ]);
+  if (!pools.length) throw Object.assign(new Error('Coin not found on this chain.'), { status: 404 });
+  const paidOrders = db.prepare(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = lower(?)
+    AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`)
+    .all(req.params.chain, req.params.address);
+  const listing = paidOrders.find((o) => o.kind === 'info');
+  return {
+    pools, info,
+    listing: listing ? { details: JSON.parse(listing.details || '{}'), boosts: paidOrders.filter((o) => o.kind === 'boost').length } : null,
+  };
 });
 
 app.get('/api/pool/:chain/:address', async (req) => {

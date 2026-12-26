@@ -74,8 +74,11 @@ function drawHeader() {
 function go(url) { history.pushState(null, '', url); route(); scrollTo(0, 0); }
 
 // ---------- home ----------
+const TABS = [['trending', 'Trending'], ['new', 'New pairs'], ['gainers', 'Gainers'], ['losers', 'Losers']];
+const pct = (v) => (v === null || v === undefined ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`);
+
 function homePage() {
-  document.title = `${cfg.site} — search any coin`;
+  document.title = `${cfg.site} — live prices, charts and trades`;
   const out = h('ul', { class: 'search-results' });
   let turn = 0;
   const input = h('input', {
@@ -96,36 +99,121 @@ function homePage() {
       } catch (e) { out.replaceChildren(h('li', { class: 'bad' }, e.message)); }
     },
   });
+
+  let tab = 'trending', chain = 'solana', boardTurn = 0;
+  const boardBox = h('div'), promoBox = h('div');
+  const chainSel = h('select', {
+    style: { width: 'auto' }, 'aria-label': 'Chain',
+    onchange: () => { chain = chainSel.value; loadBoard(); },
+  }, cfg.chains.map((c) => h('option', { value: c.id, selected: c.id === chain }, c.name)));
+  const tabBtns = h('div', { class: 'tabs' }, TABS.map(([id, label]) => h('button', {
+    type: 'button', class: id === tab ? 'on' : '',
+    onclick: (e) => {
+      tab = id;
+      for (const b of tabBtns.children) b.classList.toggle('on', b === e.currentTarget);
+      loadBoard();
+    },
+  }, label)));
+
+  const loadBoard = async () => {
+    const mine = ++boardTurn;
+    boardBox.replaceChildren(h('p', { class: 'soft' }, 'Loading pools…'));
+    try {
+      const { pools } = await api(`/boards/${chain}?tab=${tab}`);
+      if (mine !== boardTurn) return;
+      if (!pools.length) return boardBox.replaceChildren(h('p', { class: 'soft' }, 'No pools on this chain right now.'));
+      boardBox.replaceChildren(h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Price'), h('th', null, 'Liquidity'),
+          h('th', null, '24h volume'), h('th', null, '24h'), h('th', null, 'Age'))),
+        h('tbody', null, pools.map((p) => h('tr', {
+          class: 'row-link', style: { cursor: 'pointer' },
+          onclick: () => go(`/${p.chain}/${p.address}`),
+        },
+          h('td', null, h('b', null, p.base.symbol || '?'), h('span', { class: 'soft' }, ` / ${p.quote.symbol}`),
+            h('div', { class: 'soft small' }, p.base.name || p.dex || '')),
+          h('td', { class: 'num' }, usd(p.price)),
+          h('td', { class: 'num' }, usd(p.liquidity)),
+          h('td', { class: 'num' }, usd(p.volume.h24)),
+          h('td', { class: `num ${(p.change.h24 ?? 0) >= 0 ? 'ok' : 'bad'}` }, pct(p.change.h24)),
+          h('td', { class: 'num soft' }, p.createdAt ? ago(p.createdAt) : '–'))))));
+    } catch (e) {
+      if (mine === boardTurn) boardBox.replaceChildren(h('p', { class: 'bad' }, e.message));
+    }
+  };
+
+  const loadPromo = async () => {
+    try {
+      const list = await api('/promoted');
+      if (!list.length) return;
+      promoBox.replaceChildren(h('div', { class: 'promo-strip' }, list.map((o) => h('a', {
+        class: 'promo-card', href: `/${o.chain}/${o.tokenAddress}`,
+        onclick: (e) => { e.preventDefault(); go(`/${o.chain}/${o.tokenAddress}`); },
+      }, o.logo ? h('img', { class: 'logo', src: o.logo, alt: '' }) : h('span', { class: 'pill' }, 'P'),
+      h('div', null, h('b', null, o.symbol), h('div', { class: 'soft small' }, (o.description || 'Paid listing').slice(0, 60)))))));
+    } catch { /* promoted strip is optional */ }
+  };
+
   app.replaceChildren(h('div', null,
-    h('h1', null, 'Search any coin on any chain.'),
-    h('p', { class: 'lead' }, 'Live prices, charts and trades. Coins can pay to add their story and links, and to run ads for them on Telegram.'),
+    h('h1', null, 'Live prices, charts and trades.'),
+    h('p', { class: 'lead' }, `Search any coin on any chain. Projects can pay $${cfg.infoPrice} to add their story, links and ads — 10% less than the usual $50.`),
     h('div', { class: 'search' }, input),
     out,
-    h('div', { class: 'row', style: { marginTop: '26px' } },
+    h('div', { class: 'row', style: { marginTop: '26px', marginBottom: '8px' } },
       h('a', { class: 'btn', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List your coin — $${cfg.infoPrice}`),
-      h('a', { href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works'))));
+      h('a', { href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works')),
+    promoBox,
+    h('div', { class: 'row board-head' }, tabBtns, chainSel),
+    boardBox));
+  loadBoard();
+  loadPromo();
 }
 
 // ---------- coin page ----------
+let cleanup = null;
 async function poolPage(chain, address) {
   app.replaceChildren(h('p', { class: 'soft' }, 'Loading coin…'));
   let data;
   try { data = await api(`/pool/${chain}/${encodeURIComponent(address)}`); }
   catch (e) { return app.replaceChildren(h('p', { class: 'bad' }, e.message)); }
-  const p = data.pool;
-  document.title = `${p.base.symbol} — ${cfg.site}`;
+  let p = data.pool;
   const d = data.listing?.details;
   const info = data.info || {};
-  const dsrc = `https://dexscreener.com/${p.chain}/${p.address}?embed=1&theme=light&trades=0&info=0`;
+  document.title = `${p.base.symbol} — ${cfg.site}`;
+
+  const priceEl = h('b'), liqEl = h('b'), volEl = h('b'), changeEl = h('b'), capEl = h('b');
+  const paint = () => {
+    document.title = `${p.base.symbol} — ${cfg.site}`;
+    priceEl.textContent = usd(p.price);
+    liqEl.textContent = usd(p.liquidity);
+    volEl.textContent = usd(p.volume.h24);
+    capEl.textContent = usd(p.mcap ?? p.fdv);
+    changeEl.textContent = pct(p.change.h24);
+    changeEl.className = (p.change.h24 ?? 0) >= 0 ? 'ok' : 'bad';
+  };
+  paint();
+
+  const dsrc = `https://dexscreener.com/${chain}/${p.address}?embed=1&theme=light&trades=0&info=0`;
+  const otherBox = h('div');
+  api(`/tokens/${chain}/${encodeURIComponent(p.base.address)}`).then((t) => {
+    const others = t.pools.filter((x) => x.address !== p.address).slice(0, 6);
+    if (!others.length) return;
+    otherBox.replaceChildren(h('section', { class: 'card' }, h('h2', null, `All ${p.base.symbol} pairs`),
+      h('table', null, h('tbody', null, others.map((x) => h('tr', {
+        class: 'row-link', style: { cursor: 'pointer' }, onclick: () => go(`/${x.chain}/${x.address}`),
+      }, h('td', null, `${x.base.symbol} / ${x.quote.symbol}`), h('td', { class: 'soft' }, x.dex || ''),
+      h('td', { class: 'num' }, usd(x.price)), h('td', { class: 'num soft' }, usd(x.liquidity))))))));
+  }).catch(() => {});
+
   app.replaceChildren(
-    h('p', { class: 'soft small' }, h('a', { href: '/', onclick: (e) => { e.preventDefault(); go('/'); } }, 'Search'), ` / ${p.chain}`),
+    h('p', { class: 'soft small' }, h('a', { href: '/', onclick: (e) => { e.preventDefault(); go('/'); } }, 'Search'), ` / ${chain}`),
     h('h1', null, `${p.base.name || p.base.symbol} (${p.base.symbol})`),
-    h('p', { class: 'soft' }, `${p.quote.symbol} on ${p.chain} · ${p.dex} · pair `, h('span', { class: 'addr' }, p.address)),
+    h('p', { class: 'soft' }, `${p.quote.symbol} on ${chain} · ${p.dex || 'DEX'} · pair `, h('span', { class: 'addr' }, p.address)),
     h('div', { class: 'grid', style: { marginTop: '16px' } },
-      h('div', { class: 'stat' }, h('span', null, 'Price'), h('b', null, usd(p.price))),
-      h('div', { class: 'stat' }, h('span', null, 'Liquidity'), h('b', null, usd(p.liquidity))),
-      h('div', { class: 'stat' }, h('span', null, '24h volume'), h('b', null, usd(p.volume.h24))),
-      h('div', { class: 'stat' }, h('span', null, '24h change'), h('b', { class: (p.change.h24 ?? 0) >= 0 ? 'ok' : 'bad' }, p.change.h24 === null ? '–' : `${p.change.h24 > 0 ? '+' : ''}${p.change.h24.toFixed(1)}%`))),
+      h('div', { class: 'stat' }, h('span', null, 'Price'), priceEl),
+      h('div', { class: 'stat' }, h('span', null, 'Liquidity'), liqEl),
+      h('div', { class: 'stat' }, h('span', null, '24h volume'), volEl),
+      h('div', { class: 'stat' }, h('span', null, 'Market cap / FDV'), capEl),
+      h('div', { class: 'stat' }, h('span', null, '24h change'), changeEl)),
     h('iframe', { class: 'chart', src: dsrc, title: 'Chart', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin', style: { marginTop: '18px' } }),
     d ? h('section', { class: 'card' },
       d.banner ? h('img', { class: 'banner', src: d.banner, alt: '' }) : null,
@@ -138,10 +226,16 @@ async function poolPage(chain, address) {
         d.twitter ? h('a', { href: d.twitter, target: '_blank', rel: 'noopener nofollow ugc' }, 'X') : null,
         d.telegram ? h('a', { href: d.telegram, target: '_blank', rel: 'noopener nofollow ugc' }, 'Telegram') : null)) : null,
     !d && info.description ? h('section', { class: 'card' }, h('h2', null, 'About'), h('p', null, info.description)) : null,
+    otherBox,
     h('section', { class: 'card' }, h('h2', null, `Is ${p.base.symbol} yours?`),
-      h('p', null, `Add its banner, story and links. $${Math.round(cfg.infoPrice * (100 - cfg.cut) / 100)} of the $${cfg.infoPrice} goes into ads for it.`),
-      h('a', { class: 'btn', href: `/list?chain=${p.chain}&address=${encodeURIComponent(p.base.address)}`, onclick: (e) => { e.preventDefault(); go(`/list?chain=${p.chain}&address=${encodeURIComponent(p.base.address)}`); } }, 'Add coin info')),
+      h('p', null, `Add its banner, story and links. $${Math.round(cfg.infoPrice * (100 - cfg.cut) / 100 * 100) / 100} of the $${cfg.infoPrice} goes into ads for it.`),
+      h('a', { class: 'btn', href: `/list?chain=${chain}&address=${encodeURIComponent(p.base.address)}`, onclick: (e) => { e.preventDefault(); go(`/list?chain=${chain}&address=${encodeURIComponent(p.base.address)}`); } }, 'Add coin info')),
   );
+
+  const timer = setInterval(async () => {
+    try { const n = await api(`/pool/${chain}/${encodeURIComponent(p.address)}`); p = n.pool; paint(); } catch { /* keep last values */ }
+  }, 15000);
+  cleanup = () => clearInterval(timer);
 }
 
 // ---------- login ----------
@@ -391,6 +485,7 @@ async function adminPage() {
 // ---------- router ----------
 async function route() {
   if (!cfg) return;
+  if (cleanup) { cleanup(); cleanup = null; }
   const parts = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const [a, b] = parts;
   if (!a) return homePage();

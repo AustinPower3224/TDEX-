@@ -2,17 +2,24 @@ import { chainById, chainByGecko } from './config.js';
 
 const GECKO = 'https://api.geckoterminal.com/api/v2';
 const cache = new Map();
-const TTL = 30_000;
+const TTL = 45_000;
+const STALE_FOR = 30 * 60_000;
 
 async function cached(key, ttl, fn) {
   const hit = cache.get(key);
   if (hit && hit.expires > Date.now()) return hit.value;
-  const value = await fn();
-  cache.set(key, { value, expires: Date.now() + ttl });
-  if (cache.size > 500) {
-    for (const [k, v] of cache) if (v.expires < Date.now()) cache.delete(k);
+  try {
+    const value = await fn();
+    cache.set(key, { value, expires: Date.now() + ttl, staleUntil: Date.now() + STALE_FOR });
+    if (cache.size > 500) {
+      for (const [k, v] of cache) if ((v.staleUntil || 0) < Date.now()) cache.delete(k);
+    }
+    return value;
+  } catch (e) {
+    // upstream rate limit or outage: serve the last known value if we have one
+    if (hit && (hit.staleUntil || 0) > Date.now()) return hit.value;
+    throw e;
   }
-  return value;
 }
 
 async function gecko(path) {
@@ -20,7 +27,7 @@ async function gecko(path) {
     headers: { accept: 'application/json;version=20230302', 'user-agent': 'tdex/0.1' },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw Object.assign(new Error(`GeckoTerminal ${res.status}`), { status: 502 });
+  if (!res.ok) throw Object.assign(new Error(res.status === 429 ? 'Market data is rate-limited right now. Try again in a minute.' : `GeckoTerminal ${res.status}`), { status: res.status === 429 ? 503 : 502 });
   return res.json();
 }
 
@@ -56,14 +63,13 @@ function poolSummary(pool) {
   };
 }
 
-/** Resolve a token address to its top pool on a chain. */
-export async function poolForToken(chainId, tokenAddress) {
+/** All pools for a token on a chain, normalizing the token to the base side, deepest first. */
+export async function poolsForToken(chainId, tokenAddress) {
   const chain = networkOf(chainId);
-  const key = `pool:${chainId}:${tokenAddress.toLowerCase()}`;
+  const key = `pools:${chainId}:${tokenAddress.toLowerCase()}`;
   return cached(key, TTL, async () => {
     const json = await gecko(`/networks/${chain.gecko}/tokens/${encodeURIComponent(tokenAddress)}/pools?page=1`);
     const pools = (json?.data || []).map(poolSummary).filter((p) => p.address);
-    if (!pools.length) return null;
     const wanted = tokenAddress.toLowerCase();
     for (const p of pools) {
       if (p.base.address.toLowerCase() !== wanted && p.quote.address.toLowerCase() === wanted) {
@@ -73,9 +79,38 @@ export async function poolForToken(chainId, tokenAddress) {
     }
     const matching = pools.filter((p) => p.base.address.toLowerCase() === wanted);
     const candidates = matching.length ? matching : pools;
-    // prefer the deepest pool
     candidates.sort((a, b) => (b.liquidity ?? 0) - (a.liquidity ?? 0));
-    return candidates[0];
+    return candidates;
+  });
+}
+
+/** Resolve a token address to its top pool on a chain. */
+export async function poolForToken(chainId, tokenAddress) {
+  const pools = await poolsForToken(chainId, tokenAddress);
+  return pools[0] || null;
+}
+
+const BOARDS_TTL = 60_000;
+
+/** Home boards: trending, new, gainers, losers for a chain. */
+export async function boards(chainId, tab) {
+  const chain = networkOf(chainId);
+  const key = `board:${chainId}:${tab}`;
+  return cached(key, BOARDS_TTL, async () => {
+    if (tab === 'trending') {
+      const json = await gecko(`/networks/${chain.gecko}/trending_pools?duration=24h&page=1`);
+      return (json?.data || []).slice(0, 20).map(poolSummary);
+    }
+    if (tab === 'new') {
+      const json = await gecko(`/networks/${chain.gecko}/new_pools?page=1`);
+      return (json?.data || []).slice(0, 20).map(poolSummary);
+    }
+    // gainers / losers: take the top pools by volume and sort locally by 24h change
+    const p1 = await gecko(`/networks/${chain.gecko}/pools?sort=h24_volume_usd_desc&page=1`);
+    const pools = (p1?.data || []).map(poolSummary)
+      .filter((p) => p.change.h24 !== null && p.liquidity && p.liquidity >= 1000);
+    pools.sort((a, b) => (tab === 'losers' ? a.change.h24 - b.change.h24 : b.change.h24 - a.change.h24));
+    return pools.slice(0, 20);
   });
 }
 

@@ -6,7 +6,9 @@ Built with Fastify + SQLite + vanilla JS. No framework, no build step, no extern
 
 ## Features
 
-- **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side).
+- **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side, stale-while-limited).
+- **DexScreener-style home** — tabs for Trending, New pairs, Gainers and Losers per chain, plus an "All pairs" table on each coin page and 15-second live refresh.
+- **Promoted strip** — approved paid listings appear in a separate promoted strip on the home page.
 - **Wallet login** — MetaMask (EVM) and Phantom (Solana). Sign a nonce, get a session cookie. Never asks for keys.
 - **Paid listings** — $45 adds a coin's story and links. 15% platform fee, 85% ad budget.
 - **USDC checkout** — server builds the exact USDC transfer (ERC-20 `transfer` on Base, SPL token transfer on Solana) and verifies it on-chain before marking the order paid. Unique micro-USDC amounts link each payment to its order.
@@ -62,6 +64,9 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | GET | `/api/search?q=` | — | Search pools (GeckoTerminal) |
 | GET | `/api/pool/:chain/:address` | — | Pool data, token info, paid listing |
 | GET | `/api/trades/:chain/:address` | — | Last trades for a pool |
+| GET | `/api/boards/:chain?tab=` | — | Trending / new / gainers / losers pools for the home page |
+| GET | `/api/tokens/:chain/:address` | — | All pools for a token, token info, paid listing |
+| GET | `/api/promoted` | — | Approved paid listings for the promoted strip |
 | GET | `/api/check?chain=&address=` | — | Validate a coin address before listing |
 | POST | `/api/login/start` | — | `{ kind, address }` → `{ nonce, message }` |
 | POST | `/api/login` | — | `{ nonce, signature }` → session cookie |

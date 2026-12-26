@@ -55,3 +55,12 @@ footer { text-align: center; color: var(--soft); font-size: 13px; padding: 24px 
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .actions .btn { padding: 5px 10px; font-size: 12px; }
 .btn.danger { background: #fbe4e8; color: var(--down); }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs button { background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font: inherit; font-weight: 600; color: var(--soft); cursor: pointer; }
+.tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.board-head { margin-top: 26px; margin-bottom: 10px; justify-content: space-between; }
+.row-link:hover { background: #f2f8fd; }
+.promo-strip { display: flex; gap: 10px; overflow-x: auto; padding: 14px 0 4px; }
+.promo-card { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; max-width: 280px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; text-decoration: none; color: var(--ink); }
+.promo-card .logo { width: 36px; height: 36px; }
+.promo-card small { display: block; }
