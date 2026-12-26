@@ -15,8 +15,11 @@ export const config = {
   paymentsEnabled: env('PAYMENTS_ENABLED', 'true') !== 'false',
   dataDir: env('DATA_DIR', ''),
   maxUploadBytes: { logo: 1 * 1024 * 1024, banner: 3 * 1024 * 1024 },
-  prices: { info: 50, boosts: [25, 50, 100, 250, 500] },
-  cutPercent: 15,
+  prices: {
+    info: Number(env('INFO_PRICE', 45)),
+    boosts: env('BOOSTS', '22.5,45,90,225,450').split(',').map(Number).filter((n) => n > 0),
+  },
+  cutPercent: Number(env('CUT_PERCENT', 15)),
 };
 
 export const USDC = {

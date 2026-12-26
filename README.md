@@ -8,9 +8,9 @@ Built with Fastify + SQLite + vanilla JS. No framework, no build step, no extern
 
 - **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side).
 - **Wallet login** — MetaMask (EVM) and Phantom (Solana). Sign a nonce, get a session cookie. Never asks for keys.
-- **Paid listings** — $50 adds a coin's story and links. 15% platform fee, 85% ad budget.
+- **Paid listings** — $45 adds a coin's story and links. 15% platform fee, 85% ad budget.
 - **USDC checkout** — server builds the exact USDC transfer (ERC-20 `transfer` on Base, SPL token transfer on Solana) and verifies it on-chain before marking the order paid. Unique micro-USDC amounts link each payment to its order.
-- **Boosts** — $25–$500 for coins that already have a paid listing.
+- **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor).
 - **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and served from `/uploads/`.
 - **Admin review** — a `/admin` page plus API: approve, reject, refund, mark ads live/finished with an `x-admin-key` header.
 - **Public API** — `GET /api/v1/paid/:chain/:addresses` returns paid status and boosts, rate-limited and cache-friendly.
@@ -52,7 +52,7 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `PAYMENTS_ENABLED` | `false` disables checkout |
 | `DATA_DIR` | Where `TDEX.db` lives (default `./data`) |
 
-Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`).
+Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`) and can be overridden with env vars `INFO_PRICE`, `BOOSTS`, `CUT_PERCENT`. Defaults: listing $45, boosts 22.5/45/90/225/450, cut 15% — priced 10% under the $50 / $25–$500 competitor.
 
 ## API overview
 
