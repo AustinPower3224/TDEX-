@@ -1,0 +1,119 @@
+import Fastify from 'fastify';
+import fastifyStatic from '@fastify/static';
+import fastifyCookie from '@fastify/cookie';
+import fastifyRateLimit from '@fastify/rate-limit';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { config, chains } from './config.js';
+import { registerAuth, attachUser } from './auth.js';
+import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
+import { searchPools, poolByAddress, poolForToken, trades, tokenInfo, checkToken, networkOf } from './market.js';
+import { db } from './db.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
+
+await app.register(fastifyCookie);
+await app.register(fastifyRateLimit, {
+  max: 300,
+  timeWindow: '1 minute',
+  allowList: (req) => req.url.startsWith('/api/v1/paid/'),
+});
+
+const CSP = [
+  "default-src 'self'",
+  "img-src 'self' https: data:",
+  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self'",
+  "connect-src 'self'",
+  'frame-src https://dexscreener.com',
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join('; ');
+
+app.addHook('onSend', async (req, reply, payload) => {
+  reply.header('content-security-policy', CSP);
+  reply.header('x-content-type-options', 'nosniff');
+  reply.header('referrer-policy', 'strict-origin-when-cross-origin');
+  return payload;
+});
+app.addHook('preHandler', attachUser);
+
+app.setErrorHandler((err, req, reply) => {
+  const status = err.statusCode || err.status || 500;
+  if (status >= 500) req.log.error(err);
+  reply.code(status >= 400 && status < 600 ? status : 500).send({ error: err.message || 'Something went wrong' });
+});
+
+// ---------- config ----------
+app.get('/api/config', async () => ({
+  site: config.siteName,
+  chains: chains.map((c) => ({ id: c.id, name: c.name, pay: c.pay })),
+  infoPrice: config.prices.info,
+  boosts: config.prices.boosts,
+  cut: config.cutPercent,
+  paymentsEnabled: config.paymentsEnabled,
+  payNetworks: ['solana', 'base'],
+}));
+
+// ---------- market ----------
+app.get('/api/search', async (req) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return { pools: [] };
+  return { pools: await searchPools(q) };
+});
+
+app.get('/api/pool/:chain/:address', async (req) => {
+  networkOf(req.params.chain);
+  const pool = await poolByAddress(req.params.chain, req.params.address)
+    || await poolForToken(req.params.chain, req.params.address);
+  if (!pool) throw Object.assign(new Error('Coin not found on this chain.'), { status: 404 });
+  const info = await tokenInfo(req.params.chain, pool.base.address).catch(() => null);
+  const paidOrders = db.prepare(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = lower(?)
+    AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`)
+    .all(req.params.chain, pool.base.address);
+  const listing = paidOrders.find((o) => o.kind === 'info');
+  return {
+    pool,
+    info,
+    listing: listing ? { details: JSON.parse(listing.details || '{}'), campaign: null, boosts: paidOrders.filter((o) => o.kind === 'boost').length } : null,
+  };
+});
+
+app.get('/api/trades/:chain/:address', async (req) => {
+  networkOf(req.params.chain);
+  return { trades: await trades(req.params.chain, req.params.address) };
+});
+
+app.get('/api/check', async (req) => {
+  const { chain, address } = req.query;
+  const r = await checkToken(String(chain || ''), String(address || ''));
+  if (!r.ok) return { status: 'bad', message: r.reason, address };
+  return {
+    status: 'ok',
+    address,
+    message: `${r.pool.base.symbol} is eligible on ${r.pool.chain}.`,
+    pool: { address: r.pool.address, symbol: r.pool.base.symbol, name: r.pool.base.name, price: r.pool.price, liquidity: r.pool.liquidity },
+  };
+});
+
+// ---------- auth / orders / admin / public api ----------
+registerAuth(app);
+registerOrders(app);
+registerAdmin(app);
+registerPublicApi(app);
+
+// ---------- web ----------
+await app.register(fastifyStatic, { root: path.join(root, 'web'), prefix: '/' });
+app.setNotFoundHandler((req, reply) => {
+  if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
+  return reply.header('cache-control', 'no-cache').sendFile('index.html');
+});
+
+if (process.env.NODE_ENV !== 'test') {
+  await app.listen({ port: config.port, host: config.host });
+  app.log.info(`${config.siteName} listening on http://localhost:${config.port}`);
+}
+
+export { app };

@@ -1,0 +1,40 @@
+import 'dotenv/config';
+
+const env = (key, fallback = '') => process.env[key] ?? fallback;
+
+export const config = {
+  port: Number(env('PORT', 3000)),
+  host: env('HOST', '0.0.0.0'),
+  siteName: env('SITE_NAME', 'TDEX'),
+  sessionSecret: env('SESSION_SECRET', 'change-me-in-production'),
+  adminKey: env('ADMIN_KEY', ''),
+  treasuryEvm: env('TREASURY_EVM', ''),
+  treasurySol: env('TREASURY_SOL', ''),
+  baseRpc: env('BASE_RPC', 'https://mainnet.base.org'),
+  solanaRpc: env('SOLANA_RPC', 'https://api.mainnet-beta.solana.com'),
+  paymentsEnabled: env('PAYMENTS_ENABLED', 'true') !== 'false',
+  prices: { info: 50, boosts: [25, 50, 100, 250, 500] },
+  cutPercent: 15,
+};
+
+export const USDC = {
+  base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+  solana: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+};
+
+// coin listings can be on any of these; payments only on base + solana
+export const chains = [
+  { id: 'solana', name: 'Solana', gecko: 'solana', pay: true },
+  { id: 'ethereum', name: 'Ethereum', gecko: 'eth', pay: false },
+  { id: 'bsc', name: 'BNB Chain', gecko: 'bsc', pay: false },
+  { id: 'base', name: 'Base', gecko: 'base', pay: true },
+  { id: 'arbitrum', name: 'Arbitrum', gecko: 'arbitrum', pay: false },
+  { id: 'polygon', name: 'Polygon', gecko: 'polygon_pos', pay: false },
+  { id: 'avalanche', name: 'Avalanche', gecko: 'avax', pay: false },
+  { id: 'sui', name: 'Sui', gecko: 'sui-network', pay: false },
+  { id: 'ton', name: 'TON', gecko: 'ton', pay: false },
+  { id: 'tron', name: 'Tron', gecko: 'tron', pay: false },
+];
+
+export const chainById = (id) => chains.find((c) => c.id === id);
+export const chainByGecko = (g) => chains.find((c) => c.gecko === g);

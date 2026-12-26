@@ -1,0 +1,141 @@
+# TDEX
+
+Open-source token directory with paid coin listings. Search any coin on any chain, see live prices and charts, pay in USDC (Base or Solana) to add coin info and run Telegram ad campaigns, all reviewed by a human before going live.
+
+Built with Fastify + SQLite + vanilla JS. No framework, no build step, no external scripts on the page.
+
+## Features
+
+- **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side).
+- **Wallet login** — MetaMask (EVM) and Phantom (Solana). Sign a nonce, get a session cookie. Never asks for keys.
+- **Paid listings** — $50 adds a coin's story and links. 15% platform fee, 85% ad budget.
+- **USDC checkout** — server builds the exact USDC transfer (ERC-20 `transfer` on Base, SPL token transfer on Solana) and verifies it on-chain before marking the order paid. Unique micro-USDC amounts link each payment to its order.
+- **Boosts** — $25–$500 for coins that already have a paid listing.
+- **Admin review** — approve, reject, refund, mark ads live/finished with an `x-admin-key` header.
+- **Public API** — `GET /api/v1/paid/:chain/:addresses` returns paid status and boosts, rate-limited and cache-friendly.
+
+## Stack
+
+- Node 20+, ESM JavaScript
+- Fastify 5: `@fastify/static`, `@fastify/cookie`, `@fastify/rate-limit`
+- SQLite via `better-sqlite3`
+- `viem` for Base, `@solana/web3.js` + `@solana/spl-token` for Solana
+- Vanilla HTML/CSS/JS frontend served statically
+
+## Quick start
+
+```bash
+git clone <your-repo-url> TDEX
+cd TDEX
+npm install
+cp .env.example .env
+# edit .env: set SESSION_SECRET, ADMIN_KEY, TREASURY_EVM, TREASURY_SOL
+npm start
+```
+
+Open http://localhost:3000.
+
+To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can still be created and reviewed but nothing can be paid.
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` / `HOST` | HTTP server binding (default `3000` / `0.0.0.0`) |
+| `SITE_NAME` | Brand shown in the UI and login message |
+| `SESSION_SECRET` | Reserved for signing; set a long random value in production |
+| `ADMIN_KEY` | Key for `/api/admin/*` (`x-admin-key` header) |
+| `TREASURY_EVM` | Wallet that receives USDC on Base |
+| `TREASURY_SOL` | Wallet that receives USDC on Solana |
+| `BASE_RPC` / `SOLANA_RPC` | Used to verify payments (use a paid RPC in production) |
+| `PAYMENTS_ENABLED` | `false` disables checkout |
+| `DATA_DIR` | Where `TDEX.db` lives (default `./data`) |
+
+Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`).
+
+## API overview
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/config` | — | Site config: chains, prices, fee, payment status |
+| GET | `/api/search?q=` | — | Search pools (GeckoTerminal) |
+| GET | `/api/pool/:chain/:address` | — | Pool data, token info, paid listing |
+| GET | `/api/trades/:chain/:address` | — | Last trades for a pool |
+| GET | `/api/check?chain=&address=` | — | Validate a coin address before listing |
+| POST | `/api/login/start` | — | `{ kind, address }` → `{ nonce, message }` |
+| POST | `/api/login` | — | `{ nonce, signature }` → session cookie |
+| POST | `/api/logout` | cookie | Clear session |
+| GET | `/api/me` | cookie | Current wallet |
+| POST | `/api/orders` | cookie | Create an `info` or `boost` order |
+| GET | `/api/orders/:id` | — | Public view of an order (private link) |
+| GET | `/api/account` | cookie | Orders of the logged-in wallet |
+| POST | `/api/orders/:id/pay` | cookie (owner) | Build the USDC payment transaction |
+| POST | `/api/orders/:id/sent` | cookie (owner) | Submit tx hash; verified on-chain, then `planning` |
+| POST | `/api/orders/:id/edit` | cookie (owner) | Edit coin info for a paid listing |
+| GET | `/api/admin/orders` | `x-admin-key` | List orders |
+| POST | `/api/admin/orders/:id/:action` | `x-admin-key` | `approve`, `start`, `finish`, `reject`, `refund` (optional `{ note }`) |
+| GET | `/api/v1/paid/:chain/:addresses` | — | Paid status for up to 30 comma-separated addresses |
+
+## Payment flow
+
+1. `POST /api/orders` creates an order with a unique amount (e.g. `50.004213` USDC) and `awaiting_payment` status.
+2. `POST /api/orders/:id/pay` returns, from the server only:
+   - Base: `{ chain: "base", from, to: <USDC contract>, data: <transfer(to, amount)>, value: "0x0" }`
+   - Solana: `{ chain: "solana", transaction: "<base64 serialized tx>" }`
+3. The wallet signs and sends it. The client submits the tx hash to `/sent`.
+4. The server reads the transaction from the chain and checks:
+   - Base: confirmed receipt, `Transfer` log to `TREASURY_EVM` on the USDC contract totaling exactly the order amount, sender equals the order wallet.
+   - Solana: confirmed parsed transaction, SPL `transfer`/`transferChecked` from the buyer's USDC ATA to the treasury's USDC ATA totaling exactly the order amount.
+5. The tx hash is unique per order; on success status becomes `planning`.
+
+Never trust a client-reported amount or destination. The destination comes from the server env and is verified again on-chain.
+
+## Admin
+
+```bash
+curl -H "x-admin-key: $ADMIN_KEY" http://localhost:3000/api/admin/orders
+
+curl -X POST -H "x-admin-key: $ADMIN_KEY" -H "content-type: application/json" \
+  -d '{"note":"Looks good"}' \
+  http://localhost:3000/api/admin/orders/<order-id>/approve
+```
+
+Actions: `approve` (planning/review → approved), `start` (approved → live), `finish` (→ done), `reject` (awaiting_payment/planning/review → rejected), `refund` (rejected/planning/review/approved → refunded). Refunds are manual: send USDC back to the order wallet and mark the order refunded.
+
+## Project layout
+
+```
+server/
+  index.js      Fastify app, routes, CSP, static serving
+  config.js     env + chains + USDC addresses + prices
+  db.js         SQLite schema (nonces, sessions, orders)
+  auth.js       nonce login (EVM + Solana), sessions
+  market.js     GeckoTerminal proxy with in-memory cache
+  payments.js   build + verify USDC payments
+  orders.js     orders, admin actions, public API
+web/
+  index.html
+  app.js        tiny router + pages
+  wallet.js     MetaMask / Phantom glue
+  styles.css
+```
+
+## Deploy
+
+Any Node host works; Railway, Fly.io or a small VPS with Caddy are good fits.
+
+- Put `data/` on a persistent volume or switch `db.js` to Postgres for scale.
+- Set `NODE_ENV=production` so session cookies are `Secure`.
+- Use a dedicated RPC (Alchemy/QuickNode/Helius) so payment verification does not hit public rate limits.
+- Terminate TLS at the proxy; the app already sets a strict CSP (`script-src 'self'`).
+
+## What is intentionally not included
+
+- **Telegram Ads integration.** Orders are approved and marked live manually. Hook `ads.telegram.org` (or a sponsored redirect) in `server/orders.js` when you have an approved ads account.
+- **AI campaign planner & reviewer.** The order payload is ready for it; call your LLM before `review`.
+- **Automated refunds.** Refund status is a bookkeeping state; payouts are manual.
+- **Token images/banner uploads.** Add an upload route and storage if you want the full listing experience.
+
+## License
+
+MIT — see [LICENSE](./LICENSE).
