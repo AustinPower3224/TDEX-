@@ -11,7 +11,8 @@ Built with Fastify + SQLite + vanilla JS. No framework, no build step, no extern
 - **Paid listings** — $50 adds a coin's story and links. 15% platform fee, 85% ad budget.
 - **USDC checkout** — server builds the exact USDC transfer (ERC-20 `transfer` on Base, SPL token transfer on Solana) and verifies it on-chain before marking the order paid. Unique micro-USDC amounts link each payment to its order.
 - **Boosts** — $25–$500 for coins that already have a paid listing.
-- **Admin review** — approve, reject, refund, mark ads live/finished with an `x-admin-key` header.
+- **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and served from `/uploads/`.
+- **Admin review** — a `/admin` page plus API: approve, reject, refund, mark ads live/finished with an `x-admin-key` header.
 - **Public API** — `GET /api/v1/paid/:chain/:addresses` returns paid status and boosts, rate-limited and cache-friendly.
 
 ## Stack
@@ -72,6 +73,7 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | POST | `/api/orders/:id/pay` | cookie (owner) | Build the USDC payment transaction |
 | POST | `/api/orders/:id/sent` | cookie (owner) | Submit tx hash; verified on-chain, then `planning` |
 | POST | `/api/orders/:id/edit` | cookie (owner) | Edit coin info for a paid listing |
+| POST | `/api/orders/:id/images/:kind` | cookie (owner) | Upload `logo` (≤1 MB) or `banner` (≤3 MB), PNG/JPEG/WebP |
 | GET | `/api/admin/orders` | `x-admin-key` | List orders |
 | POST | `/api/admin/orders/:id/:action` | `x-admin-key` | `approve`, `start`, `finish`, `reject`, `refund` (optional `{ note }`) |
 | GET | `/api/v1/paid/:chain/:addresses` | — | Paid status for up to 30 comma-separated addresses |
@@ -91,6 +93,10 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 Never trust a client-reported amount or destination. The destination comes from the server env and is verified again on-chain.
 
 ## Admin
+
+Open http://localhost:3000/admin, paste `ADMIN_KEY`, and manage orders from the table: Approve / Reject while planning, Start ads / Finish after approval, Mark refunded after a decline. Notes on reject/refund are optional.
+
+Or from curl:
 
 ```bash
 curl -H "x-admin-key: $ADMIN_KEY" http://localhost:3000/api/admin/orders

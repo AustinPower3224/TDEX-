@@ -29,6 +29,27 @@ async function api(path, body, headers) {
   return data;
 }
 
+async function uploadImage(id, kind, blob) {
+  const res = await fetch(`/api/orders/${id}/images/${kind}`, {
+    method: 'POST',
+    headers: { 'content-type': blob.type },
+    body: blob,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Image upload failed');
+  return data;
+}
+
+async function shrinkImage(file, maxW, maxH, quality = 0.9) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxW / bitmap.width, maxH / bitmap.height);
+  const w = Math.max(1, Math.round(bitmap.width * scale)), hgt = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = hgt;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, hgt);
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not process image'))), 'image/webp', quality));
+}
+
 const usd = (v) => (v === null || v === undefined ? '–' : '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: v < 1 ? 8 : 2 }));
 const short = (a) => (a && a.length > 14 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a || '');
 const ago = (t) => {
@@ -65,12 +86,16 @@ function homePage() {
       try {
         const { pools } = await api(`/search?q=${encodeURIComponent(q)}`);
         if (mine !== turn) return;
-        out.replaceChildren(...(pools.length ? pools.map((p) => h('li', null,
-          h('a', { href: `/${p.chain}/${p.address}`, onclick: (e) => { e.preventDefault(); go(`/${p.chain}/${p.address}`); } },
-            h('b', null, p.base.symbol), ` / ${p.quote.symbol}`, h('span', { class: 'soft' }, ` · ${p.chain} · ${usd(p.liquidity)} liquidity`))))) : h('li', { class: 'soft' }, 'No coins found. Try the full contract address.')));
+        const items = pools.length
+          ? pools.map((p) => h('li', null,
+              h('a', { href: `/${p.chain}/${p.address}`, onclick: (e) => { e.preventDefault(); go(`/${p.chain}/${p.address}`); } },
+                h('b', null, p.base.symbol), ` / ${p.quote.symbol}`,
+                h('span', { class: 'soft' }, ` · ${p.chain} · ${usd(p.liquidity)} liquidity`))))
+          : [h('li', { class: 'soft' }, 'No coins found. Try the full contract address.')];
+        out.replaceChildren(...items);
       } catch (e) { out.replaceChildren(h('li', { class: 'bad' }, e.message)); }
     },
-  }));
+  });
   app.replaceChildren(h('div', null,
     h('h1', null, 'Search any coin on any chain.'),
     h('p', { class: 'lead' }, 'Live prices, charts and trades. Coins can pay to add their story and links, and to run ads for them on Telegram.'),
@@ -102,7 +127,11 @@ async function poolPage(chain, address) {
       h('div', { class: 'stat' }, h('span', null, '24h volume'), h('b', null, usd(p.volume.h24))),
       h('div', { class: 'stat' }, h('span', null, '24h change'), h('b', { class: (p.change.h24 ?? 0) >= 0 ? 'ok' : 'bad' }, p.change.h24 === null ? '–' : `${p.change.h24 > 0 ? '+' : ''}${p.change.h24.toFixed(1)}%`))),
     h('iframe', { class: 'chart', src: dsrc, title: 'Chart', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin', style: { marginTop: '18px' } }),
-    d ? h('section', { class: 'card' }, h('h2', null, `About ${p.base.symbol}`, ' ', h('span', { class: 'pill' }, 'Paid listing')),
+    d ? h('section', { class: 'card' },
+      d.banner ? h('img', { class: 'banner', src: d.banner, alt: '' }) : null,
+      h('div', { class: 'row' },
+        d.logo ? h('img', { class: 'logo', src: d.logo, alt: '' }) : null,
+        h('h2', { style: { margin: '0' } }, `About ${p.base.symbol}`, ' ', h('span', { class: 'pill' }, 'Paid listing'))),
       d.description ? h('p', null, d.description) : null,
       h('div', { class: 'row' },
         d.website ? h('a', { href: d.website, target: '_blank', rel: 'noopener nofollow ugc' }, 'Website') : null,
@@ -150,6 +179,8 @@ function listPage() {
   const site = h('input', { name: 'website', type: 'url', placeholder: 'https://' });
   const tw = h('input', { name: 'twitter', type: 'url', placeholder: 'https://x.com/…' });
   const tg = h('input', { name: 'telegram', type: 'url', placeholder: 'https://t.me/…' });
+  const logoInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const bannerInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
   const err = h('p', { class: 'error' });
   const submit = h('button', { class: 'btn' }, `Continue, $${cfg.infoPrice}`);
 
@@ -172,12 +203,26 @@ function listPage() {
     submit.disabled = true; submit.textContent = 'Creating order…';
     try {
       const o = await api('/orders', { kind: 'info', chain: chainSel.value, address: addr.value.trim(), description: desc.value, website: site.value.trim(), twitter: tw.value.trim(), telegram: tg.value.trim() });
+      try {
+        if (logoInput.files[0]) {
+          submit.textContent = 'Uploading picture…';
+          await uploadImage(o.id, 'logo', await shrinkImage(logoInput.files[0], 512, 512, 0.92));
+        }
+        if (bannerInput.files[0]) {
+          submit.textContent = 'Uploading banner…';
+          await uploadImage(o.id, 'banner', await shrinkImage(bannerInput.files[0], 1280, 640, 0.88));
+        }
+      } catch (imgErr) {
+        // order exists; keep it, the user can retry images later
+        alert(`Order created, but the image upload failed: ${imgErr.message}. You can continue and retry.`);
+      }
       go(`/order/${o.id}`);
     } catch (x) { err.textContent = x.message; submit.disabled = false; submit.textContent = `Continue, $${cfg.infoPrice}`; }
   } },
   h('label', null, 'Chain', chainSel), h('label', null, 'Coin address (CA)', addr), verdict,
   h('label', null, 'Story', desc), h('label', null, 'Website (optional)', site),
   h('label', null, 'X / Twitter (optional)', tw), h('label', null, 'Telegram (optional)', tg),
+  h('label', null, 'Coin picture (optional)', logoInput), h('label', null, 'Banner (optional)', bannerInput),
   err, h('div', { style: { marginTop: '16px' } }, submit));
 
   app.replaceChildren(h('div', null,
@@ -276,6 +321,73 @@ function howPage() {
     h('p', { class: 'note' }, 'This is an open-source demo. Ads are not wired to a live Telegram Ads account; orders move through review and approval by the admin.')));
 }
 
+// ---------- admin ----------
+const ADMIN_ACTIONS = {
+  planning: [['approve', 'Approve'], ['reject', 'Reject']],
+  review: [['approve', 'Approve'], ['reject', 'Reject']],
+  awaiting_payment: [['reject', 'Reject']],
+  approved: [['start', 'Start ads'], ['finish', 'Finish'], ['refund', 'Refund']],
+  started: [['finish', 'Finish']],
+  live: [['finish', 'Finish']],
+  rejected: [['refund', 'Mark refunded']],
+  done: [], refunded: [], refund_requested: [],
+};
+async function adminPage() {
+  document.title = `Admin — ${cfg.site}`;
+  let key = sessionStorage.getItem('tdex_admin_key') || '';
+  const wrap = h('div');
+  app.replaceChildren(h('h1', null, 'Admin'), h('p', { class: 'lead' }, 'Approve listings and campaign plans, mark ads live or finished, reject and refund orders.'), wrap);
+
+  const draw = async () => {
+    if (!key) {
+      const input = h('input', { type: 'password', placeholder: 'Admin key', value: '' });
+      wrap.replaceChildren(h('form', { class: 'card', onsubmit: (e) => {
+        e.preventDefault(); key = input.value.trim(); sessionStorage.setItem('tdex_admin_key', key); draw();
+      } }, h('label', null, 'Admin key (x-admin-key)', input), h('div', { style: { marginTop: '14px' } }, h('button', { class: 'btn' }, 'Open'))));
+      return;
+    }
+    let orders;
+    try {
+      const res = await fetch('/api/admin/orders', { headers: { 'x-admin-key': key } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load orders');
+      orders = data;
+    } catch (e) {
+      wrap.replaceChildren(h('p', { class: 'bad' }, e.message), h('button', { class: 'btn quiet', onclick: () => { key = ''; sessionStorage.removeItem('tdex_admin_key'); draw(); } }, 'Change key'));
+      return;
+    }
+    const act = async (id, action) => {
+      const note = action === 'reject' || action === 'refund' ? prompt(`Note for ${action} (optional)`) : '';
+      if (note === null) return;
+      const res = await fetch(`/api/admin/orders/${id}/${action}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-key': key }, body: JSON.stringify({ note }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) alert(data.error || 'Action failed');
+      draw();
+    };
+    const rows = orders.map((o) => {
+      const d = o.details || {};
+      const links = [d.website, d.twitter, d.telegram].filter(Boolean).map((u) => h('a', { href: u, target: '_blank', rel: 'noopener nofollow ugc' }, u)).flatMap((a, i) => [i ? ' · ' : '', a]);
+      return h('tr', null,
+        h('td', null, h('b', null, o.symbol), h('div', { class: 'soft small' }, `${o.kind} · ${o.chain}`), h('div', { class: 'small' }, o.kind === 'info' ? h('a', { href: `/${o.chain}/${encodeURIComponent(o.tokenAddress)}`, target: '_blank' }, short(o.tokenAddress)) : '')),
+        h('td', null, h('span', { class: 'pill' }, LABEL[o.status] || o.status), h('div', { class: 'soft small' }, `$${o.price} · ads $${o.adBudget.toFixed(2)}`)),
+        h('td', { class: 'small' }, d.description ? h('div', null, d.description) : null, d.logo ? h('a', { href: d.logo, target: '_blank' }, 'logo') : null, d.logo && d.banner ? ' · ' : '', d.banner ? h('a', { href: d.banner, target: '_blank' }, 'banner') : null, links.length ? h('div', null, links) : null, o.note ? h('div', { class: 'soft' }, `Note: ${o.note}`) : null),
+        h('td', { class: 'small' }, o.txHash ? h('a', { href: `https://basescan.org/tx/${o.txHash}`, target: '_blank' }, short(o.txHash)) : '—', h('div', { class: 'soft' }, o.wallet.split(':')[1].slice(0, 10) + '…')),
+        h('td', null, h('div', { class: 'actions' }, (ADMIN_ACTIONS[o.status] || []).map(([action, label]) =>
+          h('button', { class: `btn ${action === 'reject' || action === 'refund' ? 'danger' : 'quiet'}`, onclick: () => act(o.id, action) }, label)))));
+    });
+    wrap.replaceChildren(
+      h('div', { class: 'row', style: { marginBottom: '12px' } },
+        h('span', { class: 'soft' }, `${orders.length} orders`),
+        h('button', { class: 'btn quiet', onclick: draw }, 'Refresh'),
+        h('button', { class: 'btn quiet', onclick: () => { key = ''; sessionStorage.removeItem('tdex_admin_key'); draw(); } }, 'Log out')),
+      orders.length ? h('table', { class: 'admin-table' }, h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Status'), h('th', null, 'Details'), h('th', null, 'Payment'), h('th', null, 'Actions'))), h('tbody', null, rows))
+        : h('p', { class: 'soft' }, 'No orders yet.'));
+  };
+  draw();
+}
+
 // ---------- router ----------
 async function route() {
   if (!cfg) return;
@@ -286,6 +398,7 @@ async function route() {
   if (a === 'list') return listPage();
   if (a === 'account') return accountPage();
   if (a === 'how') return howPage();
+  if (a === 'admin') return adminPage();
   if (a === 'order' && b) return orderPage(b);
   if (cfg.chains.some((c) => c.id === a) && b) return poolPage(a, b);
   app.replaceChildren(h('p', null, 'That page does not exist. ', h('a', { href: '/', onclick: (e) => { e.preventDefault(); go('/'); } }, 'Go home')));

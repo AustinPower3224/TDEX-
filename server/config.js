@@ -13,6 +13,8 @@ export const config = {
   baseRpc: env('BASE_RPC', 'https://mainnet.base.org'),
   solanaRpc: env('SOLANA_RPC', 'https://api.mainnet-beta.solana.com'),
   paymentsEnabled: env('PAYMENTS_ENABLED', 'true') !== 'false',
+  dataDir: env('DATA_DIR', ''),
+  maxUploadBytes: { logo: 1 * 1024 * 1024, banner: 3 * 1024 * 1024 },
   prices: { info: 50, boosts: [25, 50, 100, 250, 500] },
   cutPercent: 15,
 };

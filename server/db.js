@@ -2,9 +2,10 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { config } from './config.js';
 
-const dir = path.dirname(fileURLToPath(import.meta.url));
-const dataDir = process.env.DATA_DIR || path.join(dir, '..', 'data');
+const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const dataDir = config.dataDir || path.join(dir, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 
 export const db = new Database(path.join(dataDir, 'tdex.db'));

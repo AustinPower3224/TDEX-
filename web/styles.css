@@ -49,3 +49,9 @@ footer { text-align: center; color: var(--soft); font-size: 13px; padding: 24px 
 .wallet img { width: 28px; height: 28px; }
 .wallet small { color: var(--soft); }
 .chart { width: 100%; height: 420px; border: 0; border-radius: 10px; background: var(--card); }
+.banner { width: 100%; max-height: 260px; object-fit: cover; border-radius: 10px; margin-bottom: 14px; display: block; }
+.logo { width: 52px; height: 52px; object-fit: cover; border-radius: 50%; border: 1px solid var(--line); }
+.admin-table td, .admin-table th { vertical-align: top; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.actions .btn { padding: 5px 10px; font-size: 12px; }
+.btn.danger { background: #fbe4e8; color: var(--down); }

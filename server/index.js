@@ -8,12 +8,14 @@ import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { searchPools, poolByAddress, poolForToken, trades, tokenInfo, checkToken, networkOf } from './market.js';
-import { db } from './db.js';
+import fs from 'node:fs';
+import { db, dataDir } from './db.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 
 await app.register(fastifyCookie);
+app.addContentTypeParser(['image/png', 'image/jpeg', 'image/webp'], { parseAs: 'buffer' }, (req, body, done) => done(null, body));
 await app.register(fastifyRateLimit, {
   max: 300,
   timeWindow: '1 minute',
@@ -105,6 +107,15 @@ registerAdmin(app);
 registerPublicApi(app);
 
 // ---------- web ----------
+fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
+await app.register(fastifyStatic, {
+  root: path.join(dataDir, 'uploads'),
+  prefix: '/uploads/',
+  decorateReply: false,
+  cacheControl: true,
+  maxAge: '30d',
+  immutable: true,
+});
 await app.register(fastifyStatic, { root: path.join(root, 'web'), prefix: '/' });
 app.setNotFoundHandler((req, reply) => {
   if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
