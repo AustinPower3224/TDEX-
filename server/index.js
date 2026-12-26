@@ -55,8 +55,15 @@ app.get('/api/config', async () => ({
   infoPrice: config.prices.info,
   boosts: config.prices.boosts,
   cut: config.cutPercent,
-  paymentsEnabled: config.paymentsEnabled,
-  payNetworks: ['solana', 'base'],
+  paymentsEnabled: config.paymentsEnabled && (Boolean(config.treasuryEvm) || Boolean(config.treasurySol)),
+  payNetworks: [
+    ...(config.treasurySol ? ['solana'] : []),
+    ...(config.treasuryEvm ? ['base'] : []),
+  ],
+  wallets: {
+    evm: Boolean(config.treasuryEvm),
+    solana: Boolean(config.treasurySol),
+  },
 }));
 
 // ---------- market ----------

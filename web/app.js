@@ -243,7 +243,7 @@ function loginPage() {
   const err = h('p', { class: 'error' });
   const box = h('div', { class: 'wallets' });
   const draw = () => {
-    box.replaceChildren(...['evm', 'solana'].map((kind) => {
+    box.replaceChildren(...['evm', 'solana'].filter((kind) => cfg.wallets?.[kind] ?? true).map((kind) => {
       const label = kind === 'evm' ? 'MetaMask' : 'Phantom';
       const b = h('button', { type: 'button', class: 'wallet', onclick: async () => {
         err.textContent = ''; b.disabled = true;
@@ -255,6 +255,7 @@ function loginPage() {
       return b;
     }));
   };
+  if (!box.children.length) box.append(h('p', { class: 'note' }, 'Payments are not configured yet: the site owner has to add a receiving wallet.'));
   draw();
   app.replaceChildren(h('div', { style: { maxWidth: '480px' } },
     h('h1', null, 'Log in'), h('p', { class: 'lead' }, 'Use your wallet to pay for coins, see the ones you paid for and edit them for free.'),
