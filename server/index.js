@@ -8,8 +8,7 @@ import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards } from './market.js';
-import fs from 'node:fs';
-import { db, dataDir } from './db.js';
+import { dbGet, dbAll, initDb, usingTurso } from './db.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, trustProxy: true });
@@ -79,8 +78,8 @@ app.get('/api/boards/:chain', async (req) => {
 });
 
 app.get('/api/promoted', async () => {
-  const rows = db.prepare(`SELECT * FROM orders WHERE kind = 'info' AND paid_at IS NOT NULL
-    AND status IN ('approved','started','live','done') ORDER BY created_at DESC LIMIT 12`).all();
+  const rows = await dbAll(`SELECT * FROM orders WHERE kind = 'info' AND paid_at IS NOT NULL
+    AND status IN ('approved','started','live','done') ORDER BY created_at DESC LIMIT 12`);
   return rows.map((o) => {
     const d = JSON.parse(o.details || '{}');
     return {
@@ -98,9 +97,9 @@ app.get('/api/tokens/:chain/:address', async (req) => {
     tokenInfo(req.params.chain, req.params.address).catch(() => null),
   ]);
   if (!pools.length) throw Object.assign(new Error('Coin not found on this chain.'), { status: 404 });
-  const paidOrders = db.prepare(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = lower(?)
-    AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`)
-    .all(req.params.chain, req.params.address);
+  const paidOrders = await dbAll(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = lower(?)
+    AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`,
+  req.params.chain, req.params.address);
   const listing = paidOrders.find((o) => o.kind === 'info');
   return {
     pools, info,
@@ -114,9 +113,9 @@ app.get('/api/pool/:chain/:address', async (req) => {
     || await poolForToken(req.params.chain, req.params.address);
   if (!pool) throw Object.assign(new Error('Coin not found on this chain.'), { status: 404 });
   const info = await tokenInfo(req.params.chain, pool.base.address).catch(() => null);
-  const paidOrders = db.prepare(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = lower(?)
-    AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`)
-    .all(req.params.chain, pool.base.address);
+  const paidOrders = await dbAll(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = lower(?)
+    AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`,
+  req.params.chain, pool.base.address);
   const listing = paidOrders.find((o) => o.kind === 'info');
   return {
     pool,
@@ -148,16 +147,18 @@ registerOrders(app);
 registerAdmin(app);
 registerPublicApi(app);
 
-// ---------- web ----------
-fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
-await app.register(fastifyStatic, {
-  root: path.join(dataDir, 'uploads'),
-  prefix: '/uploads/',
-  decorateReply: false,
-  cacheControl: true,
-  maxAge: '30d',
-  immutable: true,
+// uploaded coin images are stored in the database (works on ephemeral hosts like Render free)
+app.get('/uploads/:name', async (req, reply) => {
+  const row = await dbGet('SELECT content_type, bytes FROM uploads WHERE name = ?', req.params.name);
+  if (!row) return reply.code(404).send({ error: 'Not found' });
+  return reply
+    .header('content-type', row.content_type)
+    .header('cache-control', 'public, max-age=2592000, immutable')
+    .send(Buffer.from(row.bytes));
 });
+
+// ---------- web ----------
+await initDb();
 await app.register(fastifyStatic, { root: path.join(root, 'web'), prefix: '/' });
 app.setNotFoundHandler((req, reply) => {
   if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
@@ -166,7 +167,7 @@ app.setNotFoundHandler((req, reply) => {
 
 if (process.env.NODE_ENV !== 'test') {
   await app.listen({ port: config.port, host: config.host });
-  app.log.info(`${config.siteName} listening on http://localhost:${config.port}`);
+  app.log.info(`${config.siteName} listening on http://localhost:${config.port} (db: ${usingTurso ? 'Turso' : 'local SQLite file'})`);
 }
 
 export { app };

@@ -1,58 +1,93 @@
-import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createClient } from '@libsql/client';
 import { config } from './config.js';
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const dataDir = config.dataDir || path.join(dir, 'data');
-fs.mkdirSync(dataDir, { recursive: true });
 
-export const db = new Database(path.join(dataDir, 'tdex.db'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+// Production: Turso (remote libSQL). Local dev: a SQLite file in ./data.
+const remoteUrl = process.env.TURSO_DATABASE_URL || '';
+export const usingTurso = Boolean(remoteUrl);
+let url;
+if (remoteUrl) {
+  url = remoteUrl;
+} else {
+  fs.mkdirSync(dataDir, { recursive: true });
+  url = pathToFileURL(path.join(dataDir, 'tdex.db')).href;
+}
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS nonces (
-  nonce TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  address TEXT NOT NULL,
-  message TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
-);
+export const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined });
 
-CREATE TABLE IF NOT EXISTS sessions (
-  sid TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  address TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
+const toObj = (columns, row) => {
+  const o = {};
+  for (let i = 0; i < columns.length; i++) o[columns[i]] = row[i];
+  return o;
+};
 
-CREATE TABLE IF NOT EXISTS orders (
-  id TEXT PRIMARY KEY,
-  ref TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL,              -- info | boost
-  chain TEXT NOT NULL,             -- listing chain
-  token_address TEXT NOT NULL,
-  symbol TEXT NOT NULL,
-  name TEXT NOT NULL DEFAULT '',
-  wallet_kind TEXT NOT NULL,       -- solana | evm
-  wallet_address TEXT NOT NULL,
-  price_micros INTEGER NOT NULL,   -- USDC amount in 6 decimals
-  ad_budget_micros INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'awaiting_payment',
-  details TEXT NOT NULL DEFAULT '{}',
-  payment_chain TEXT,
-  tx_hash TEXT UNIQUE,
-  tx_from TEXT,
-  paid_at INTEGER,
-  note TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
+export async function dbGet(sql, ...args) {
+  const res = await db.execute({ sql, args });
+  return res.rows.length ? toObj(res.columns, res.rows[0]) : null;
+}
 
-CREATE INDEX IF NOT EXISTS idx_orders_wallet ON orders(wallet_kind, wallet_address);
-CREATE INDEX IF NOT EXISTS idx_orders_token ON orders(chain, token_address);
-`);
+export async function dbAll(sql, ...args) {
+  const res = await db.execute({ sql, args });
+  return res.rows.map((r) => toObj(res.columns, r));
+}
+
+export async function dbRun(sql, ...args) {
+  return db.execute({ sql, args });
+}
 
 export const now = () => Date.now();
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS nonces (
+    nonce TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    address TEXT NOT NULL,
+    message TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    sid TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    address TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    ref TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    chain TEXT NOT NULL,
+    token_address TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    wallet_kind TEXT NOT NULL,
+    wallet_address TEXT NOT NULL,
+    price_micros INTEGER NOT NULL,
+    ad_budget_micros INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'awaiting_payment',
+    details TEXT NOT NULL DEFAULT '{}',
+    payment_chain TEXT,
+    tx_hash TEXT UNIQUE,
+    tx_from TEXT,
+    paid_at INTEGER,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_orders_wallet ON orders(wallet_kind, wallet_address)`,
+  `CREATE INDEX IF NOT EXISTS idx_orders_token ON orders(chain, token_address)`,
+  `CREATE TABLE IF NOT EXISTS uploads (
+    name TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL,
+    bytes BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+];
+
+export async function initDb() {
+  for (const sql of SCHEMA) await db.execute(sql);
+}

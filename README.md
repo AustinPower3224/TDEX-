@@ -2,7 +2,7 @@
 
 Open-source token directory with paid coin listings. Search any coin on any chain, see live prices and charts, pay in USDC (Base or Solana) to add coin info and run Telegram ad campaigns, all reviewed by a human before going live.
 
-Built with Fastify + SQLite + vanilla JS. No framework, no build step, no external scripts on the page.
+Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no external scripts on the page.
 
 ## Features
 
@@ -13,7 +13,7 @@ Built with Fastify + SQLite + vanilla JS. No framework, no build step, no extern
 - **Paid listings** — $45 adds a coin's story and links. 15% platform fee, 85% ad budget.
 - **USDC checkout** — server builds the exact USDC transfer (ERC-20 `transfer` on Base, SPL token transfer on Solana) and verifies it on-chain before marking the order paid. Unique micro-USDC amounts link each payment to its order.
 - **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor).
-- **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and served from `/uploads/`.
+- **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and stored in the database and served from `/uploads/`.
 - **Admin review** — a `/admin` page plus API: approve, reject, refund, mark ads live/finished with an `x-admin-key` header.
 - **Public API** — `GET /api/v1/paid/:chain/:addresses` returns paid status and boosts, rate-limited and cache-friendly.
 
@@ -21,7 +21,7 @@ Built with Fastify + SQLite + vanilla JS. No framework, no build step, no extern
 
 - Node 20+, ESM JavaScript
 - Fastify 5: `@fastify/static`, `@fastify/cookie`, `@fastify/rate-limit`
-- SQLite via `better-sqlite3`
+- libSQL via `@libsql/client` (Turso in production, local SQLite file in dev)
 - `viem` for Base, `@solana/web3.js` + `@solana/spl-token` for Solana
 - Vanilla HTML/CSS/JS frontend served statically
 
@@ -52,7 +52,8 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `TREASURY_SOL` | Wallet that receives USDC on Solana |
 | `BASE_RPC` / `SOLANA_RPC` | Used to verify payments (use a paid RPC in production) |
 | `PAYMENTS_ENABLED` | `false` disables checkout |
-| `DATA_DIR` | Where `tdex.db` and `uploads/` live (default `./data`, use `/data` in Docker) |
+| `DATA_DIR` | Where the local `tdex.db` lives when Turso is not configured (default `./data`) |
+| `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Turso database URL and token (required on ephemeral hosts like Render free) |
 | `INFO_PRICE` / `BOOSTS` / `CUT_PERCENT` | Pricing: default $45 listing, 22.5/45/90/225/450 boosts, 15% platform cut |
 
 Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`) and can be overridden with env vars `INFO_PRICE`, `BOOSTS`, `CUT_PERCENT`. Defaults: listing $45, boosts 22.5/45/90/225/450, cut 15% — priced 10% under the $50 / $25–$500 competitor.
@@ -120,7 +121,7 @@ Actions: `approve` (planning/review → approved), `start` (approved → live), 
 server/
   index.js      Fastify app, routes, CSP, static serving
   config.js     env + chains + USDC addresses + prices
-  db.js         SQLite schema (nonces, sessions, orders)
+  db.js         libSQL client + schema (nonces, sessions, orders, uploads)
   auth.js       nonce login (EVM + Solana), sessions
   market.js     GeckoTerminal proxy with in-memory cache
   payments.js   build + verify USDC payments
@@ -134,7 +135,20 @@ web/
 
 ## Deploy
 
-### Railway (recommended)
+### Render (free tier) + Turso
+
+Render's free web service has an ephemeral filesystem (data is wiped on redeploy/spin-down), so production uses [Turso](https://turso.tech) (free hosted libSQL) for the database and image storage. Local dev still uses a plain SQLite file in `./data`.
+
+1. **Turso**: create a free account (GitHub login works), create a database (e.g. `tdex`), and from the dashboard copy the database URL (`libsql://...`) and create an auth token.
+2. **Render**: sign up with GitHub → **New → Blueprint** → select `AustinPower3224/TDEX-` (it reads `render.yaml`) → fill the secret variables:
+   - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` (from step 1)
+   - `SESSION_SECRET` (long random string), `ADMIN_KEY` (long random string)
+   - `TREASURY_SOL` is pre-filled with your Phantom address
+3. Deploy. Render gives you `https://tdex-xxxx.onrender.com`. Open `/admin` with your `ADMIN_KEY`.
+4. **Free tier caveat**: the service sleeps after ~15 minutes without traffic, so the next visitor waits ~30–60 s for it to wake up. Orders and images are safe (they live in Turso).
+5. Send a small real test order (USDC on Solana), confirm it arrives in Phantom, then mark it refunded from `/admin` if you want to return it.
+
+### Railway (paid, always on)
 
 1. Create a new Railway project from the GitHub repo (it detects `Dockerfile` + `railway.json`).
 2. Add a **Volume** mounted at `/data` (SQLite + uploaded images live there).

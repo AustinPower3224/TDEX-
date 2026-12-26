@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import bs58 from 'bs58';
 import nacl from 'tweetnacl';
 import { verifyMessage, getAddress } from 'viem';
-import { db, now } from './db.js';
+import { dbGet, dbRun, now } from './db.js';
 import { config } from './config.js';
 
 const NONCE_TTL = 5 * 60_000;
@@ -66,17 +66,17 @@ export function registerAuth(app) {
     }
     const nonce = randomId(16);
     const message = buildMessage(kind, who, nonce);
-    db.prepare('INSERT INTO nonces (nonce, kind, address, message, expires_at) VALUES (?, ?, ?, ?, ?)')
-      .run(nonce, kind, who, message, now() + NONCE_TTL);
+    await dbRun('INSERT INTO nonces (nonce, kind, address, message, expires_at) VALUES (?, ?, ?, ?, ?)',
+      nonce, kind, who, message, now() + NONCE_TTL);
     return { nonce, message };
   });
 
   app.post('/api/login', async (req, reply) => {
     const { nonce, signature } = req.body || {};
     if (!nonce || !signature) return reply.code(400).send({ error: 'Missing nonce or signature.' });
-    const row = db.prepare('SELECT * FROM nonces WHERE nonce = ?').get(nonce);
+    const row = await dbGet('SELECT * FROM nonces WHERE nonce = ?', nonce);
     if (!row || row.expires_at < now()) return reply.code(400).send({ error: 'Login expired. Try again.' });
-    db.prepare('DELETE FROM nonces WHERE nonce = ?').run(nonce);
+    await dbRun('DELETE FROM nonces WHERE nonce = ?', nonce);
     let ok = false;
     try {
       ok = verifySignature(row.kind, row.address, row.message, signature);
@@ -86,8 +86,8 @@ export function registerAuth(app) {
     if (!ok) return reply.code(401).send({ error: 'Signature could not be verified.' });
 
     const sid = randomId(32);
-    db.prepare('INSERT INTO sessions (sid, kind, address, created_at) VALUES (?, ?, ?, ?)')
-      .run(sid, row.kind, row.address, now());
+    await dbRun('INSERT INTO sessions (sid, kind, address, created_at) VALUES (?, ?, ?, ?)',
+      sid, row.kind, row.address, now());
     reply.setCookie('sid', sid, {
       httpOnly: true,
       sameSite: 'lax',
@@ -100,7 +100,7 @@ export function registerAuth(app) {
 
   app.post('/api/logout', async (req, reply) => {
     const sid = req.cookies?.sid;
-    if (sid) db.prepare('DELETE FROM sessions WHERE sid = ?').run(sid);
+    if (sid) await dbRun('DELETE FROM sessions WHERE sid = ?', sid);
     reply.clearCookie('sid', { path: '/' });
     return { ok: true };
   });
@@ -114,7 +114,7 @@ export const pickMe = (u) => ({ kind: u.kind, address: u.address });
 export async function attachUser(req) {
   const sid = req.cookies?.sid;
   if (!sid) return;
-  const s = db.prepare('SELECT kind, address, created_at FROM sessions WHERE sid = ?').get(sid);
+  const s = await dbGet('SELECT kind, address, created_at FROM sessions WHERE sid = ?', sid);
   if (!s || s.created_at + SESSION_TTL < now()) return;
   req.user = { kind: s.kind, address: s.address };
 }

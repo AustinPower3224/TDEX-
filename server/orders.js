@@ -1,8 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { db, dataDir, now } from './db.js';
+import { dbGet, dbAll, dbRun, now } from './db.js';
 import { config, chainById } from './config.js';
 import { checkToken } from './market.js';
 import { sameWallet } from './auth.js';
@@ -20,6 +17,12 @@ const publicOrder = (o) => ({
   status: o.status, details: JSON.parse(o.details || '{}'), paymentChain: o.payment_chain,
   txHash: o.tx_hash, paidAt: o.paid_at, note: o.note, createdAt: o.created_at,
 });
+
+const MIME = {
+  'image/png': { ext: 'png', check: (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
+  'image/jpeg': { ext: 'jpg', check: (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  'image/webp': { ext: 'webp', check: (b) => b.length > 12 && b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP' },
+};
 
 export function registerOrders(app) {
   const requireUser = (req) => {
@@ -45,9 +48,9 @@ export function registerOrders(app) {
 
     // boosts only for coins that already have a paid listing by this wallet
     if (kind === 'boost') {
-      const listed = db.prepare(`SELECT 1 FROM orders WHERE kind = 'info' AND wallet_kind = ? AND wallet_address = ?
-        AND chain = ? AND lower(token_address) = lower(?) AND status NOT IN ('awaiting_payment','rejected','refunded','refund_requested') LIMIT 1`)
-        .get(user.kind, user.address, chain.id, address);
+      const listed = await dbGet(`SELECT id FROM orders WHERE kind = 'info' AND wallet_kind = ? AND wallet_address = ?
+        AND chain = ? AND lower(token_address) = lower(?) AND status NOT IN ('awaiting_payment','rejected','refunded') LIMIT 1`,
+      user.kind, user.address, chain.id, address);
       if (!listed) throw bad(400, 'Boosts are for coins that already paid for a listing.');
     }
 
@@ -60,7 +63,7 @@ export function registerOrders(app) {
 
     // random micro-USDC offset makes every payment amount unique
     const offset = crypto.randomInt(100, 9999);
-    const priceMicros = usd * 1_000_000 + offset;
+    const priceMicros = Math.round(usd * 1_000_000) + offset;
     const adBudget = Math.floor(priceMicros * (100 - config.cutPercent) / 100);
 
     const details = kind === 'info'
@@ -73,49 +76,49 @@ export function registerOrders(app) {
       : { telegram: String(body.telegram || '') };
 
     const id = orderId(), ref = refCode(), ts = now();
-    db.prepare(`INSERT INTO orders (id, ref, kind, chain, token_address, symbol, name, wallet_kind, wallet_address,
+    await dbRun(`INSERT INTO orders (id, ref, kind, chain, token_address, symbol, name, wallet_kind, wallet_address,
       price_micros, ad_budget_micros, status, details, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?)`)
-      .run(id, ref, kind, chain.id, check.pool.base.address || address, check.pool.base.symbol, check.pool.base.name,
-        user.kind, user.address, priceMicros, adBudget, JSON.stringify(details), ts, ts);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?)`,
+    id, ref, kind, chain.id, check.pool.base.address || address, check.pool.base.symbol, check.pool.base.name,
+    user.kind, user.address, priceMicros, adBudget, JSON.stringify(details), ts, ts);
 
-    return publicOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(id));
+    return publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', id));
   });
 
   app.get('/api/orders', async (req) => {
     const user = requireUser(req);
-    const rows = db.prepare('SELECT * FROM orders WHERE wallet_kind = ? AND wallet_address = ? ORDER BY created_at DESC')
-      .all(user.kind, user.address);
+    const rows = await dbAll('SELECT * FROM orders WHERE wallet_kind = ? AND wallet_address = ? ORDER BY created_at DESC',
+      user.kind, user.address);
     return rows.map(publicOrder);
   });
 
   app.get('/api/orders/:id', async (req) => {
-    const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o) throw bad(404, 'Order not found.');
     return publicOrder(o);
   });
 
   app.post('/api/orders/:id/pay', async (req) => {
     const user = requireUser(req);
-    const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o) throw bad(404, 'Order not found.');
     if (!sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'This order belongs to another wallet.');
     if (o.status !== 'awaiting_payment') throw bad(409, 'This order is not awaiting payment.');
     if (o.tx_hash) throw bad(409, 'Payment already sent for this order.');
     const tx = await buildPayment(o, o.wallet_kind);
-    db.prepare('UPDATE orders SET payment_chain = ?, updated_at = ? WHERE id = ?').run(tx.chain, now(), o.id);
+    await dbRun('UPDATE orders SET payment_chain = ?, updated_at = ? WHERE id = ?', tx.chain, now(), o.id);
     return tx;
   });
 
   app.post('/api/orders/:id/sent', async (req, reply) => {
     const user = requireUser(req);
-    const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o) throw bad(404, 'Order not found.');
     if (!sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'This order belongs to another wallet.');
     if (o.status !== 'awaiting_payment') return publicOrder(o);
     const txHash = String(req.body?.tx || '').trim();
     if (!txHash) throw bad(400, 'Missing transaction ID.');
-    const used = db.prepare('SELECT id FROM orders WHERE tx_hash = ? AND id != ?').get(txHash, o.id);
+    const used = await dbGet('SELECT id FROM orders WHERE tx_hash = ? AND id != ?', txHash, o.id);
     if (used) throw bad(409, 'That transaction was already used for another order.');
 
     let verified;
@@ -128,14 +131,14 @@ export function registerOrders(app) {
     }
 
     const ts = now();
-    db.prepare(`UPDATE orders SET status = 'planning', tx_hash = ?, tx_from = ?, paid_at = ?, updated_at = ? WHERE id = ?`)
-      .run(txHash, verified.from, ts, ts, o.id);
-    return { ...publicOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id)), txHash };
+    await dbRun(`UPDATE orders SET status = 'planning', tx_hash = ?, tx_from = ?, paid_at = ?, updated_at = ? WHERE id = ?`,
+      txHash, verified.from, ts, ts, o.id);
+    return { ...publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', o.id)), txHash };
   });
 
   app.post('/api/orders/:id/edit', async (req) => {
     const user = requireUser(req);
-    const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o || !sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'Not your order.');
     if (o.kind !== 'info' || !PUBLIC_STATUSES.includes(o.status)) throw bad(409, 'This order cannot be edited.');
     const body = req.body || {};
@@ -146,47 +149,40 @@ export function registerOrders(app) {
       twitter: String(body.twitter ?? '').slice(0, 300),
       telegram: String(body.telegram ?? '').slice(0, 300),
     };
-    db.prepare('UPDATE orders SET details = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(next), now(), o.id);
-    return publicOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id));
+    await dbRun('UPDATE orders SET details = ?, updated_at = ? WHERE id = ?', JSON.stringify(next), now(), o.id);
+    return publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', o.id));
   });
-
-  const uploadsDir = path.join(dataDir, 'uploads');
-  const MAGIC = {
-    'image/png': (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
-    'image/jpeg': (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
-    'image/webp': (b) => b.length > 12 && b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP',
-  };
-  const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 
   app.post('/api/orders/:id/images/:kind', { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
     const user = requireUser(req);
     const kind = req.params.kind;
     if (kind !== 'logo' && kind !== 'banner') throw bad(400, 'Unknown image kind.');
-    const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o) throw bad(404, 'Order not found.');
     if (!sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'This order belongs to another wallet.');
     if (o.kind !== 'info') throw bad(400, 'Images are only for coin info orders.');
     if (o.status === 'rejected' || o.status === 'refunded') throw bad(409, 'This order is closed.');
     const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-    const check = MAGIC[type];
-    if (!check) throw bad(415, 'Image must be PNG, JPEG or WebP.');
+    const mime = MIME[type];
+    if (!mime) throw bad(415, 'Image must be PNG, JPEG or WebP.');
     const buf = req.body;
     if (!Buffer.isBuffer(buf) || !buf.length) throw bad(400, 'Empty image.');
     if (buf.length > config.maxUploadBytes[kind]) throw bad(413, `Image is too large (max ${Math.round(config.maxUploadBytes[kind] / 1024 / 1024)} MB).`);
-    if (!check(buf)) throw bad(415, 'File content does not match its type.');
-    fs.mkdirSync(uploadsDir, { recursive: true });
-    const name = `${kind}-${crypto.randomBytes(10).toString('hex')}.${EXT[type]}`;
-    fs.writeFileSync(path.join(uploadsDir, name), buf);
+    if (!mime.check(buf)) throw bad(415, 'File content does not match its type.');
+
+    const name = `${kind}-${crypto.randomBytes(10).toString('hex')}.${mime.ext}`;
+    await dbRun('INSERT OR REPLACE INTO uploads (name, content_type, bytes, created_at) VALUES (?, ?, ?, ?)',
+      name, type, new Uint8Array(buf), now());
     const details = JSON.parse(o.details || '{}');
     details[kind] = `/uploads/${name}`;
-    db.prepare('UPDATE orders SET details = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(details), now(), o.id);
+    await dbRun('UPDATE orders SET details = ?, updated_at = ? WHERE id = ?', JSON.stringify(details), now(), o.id);
     return { url: details[kind] };
   });
 
   app.get('/api/account', async (req) => {
     const user = requireUser(req);
-    const rows = db.prepare('SELECT * FROM orders WHERE wallet_kind = ? AND wallet_address = ? ORDER BY created_at DESC')
-      .all(user.kind, user.address);
+    const rows = await dbAll('SELECT * FROM orders WHERE wallet_kind = ? AND wallet_address = ? ORDER BY created_at DESC',
+      user.kind, user.address);
     return rows.map(publicOrder);
   });
 }
@@ -199,14 +195,14 @@ export function registerAdmin(app) {
 
   app.get('/api/admin/orders', async (req) => {
     requireAdmin(req);
-    const rows = db.prepare('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200').all();
+    const rows = await dbAll('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200');
     return rows.map(publicOrder);
   });
 
   app.post('/api/admin/orders/:id/:action', async (req) => {
     requireAdmin(req);
     const { id, action } = req.params;
-    const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', id);
     if (!o) throw bad(404, 'Order not found.');
     const note = String(req.body?.note || '').slice(0, 300);
     const from = o.status;
@@ -218,8 +214,8 @@ export function registerAdmin(app) {
     else if (action === 'refund') next = ['rejected', 'planning', 'review', 'approved'].includes(from) ? 'refunded' : null;
     else throw bad(400, 'Unknown action.');
     if (!next) throw bad(409, `Cannot ${action} an order in status ${from}.`);
-    db.prepare('UPDATE orders SET status = ?, note = ?, updated_at = ? WHERE id = ?').run(next, note || o.note, now(), id);
-    return publicOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(id));
+    await dbRun('UPDATE orders SET status = ?, note = ?, updated_at = ? WHERE id = ?', next, note || o.note, now(), id);
+    return publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', id));
   });
 }
 
@@ -228,12 +224,12 @@ export function registerPublicApi(app) {
     const chain = chainById(req.params.chain);
     if (!chain) return reply.code(400).send({ error: 'Unsupported chain.' });
     const list = String(req.params.addresses).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 30);
-    return list.map((addr) => {
-      const orders = db.prepare(`SELECT * FROM orders WHERE chain = ? AND lower(token_address) = ?`).all(chain.id, addr);
-      const paid = orders.filter((o) => o.paid_at && !['rejected', 'refunded'].includes(o.status));
+    const out = [];
+    for (const addr of list) {
+      const orders = await dbAll('SELECT * FROM orders WHERE chain = ? AND lower(token_address) = ?', chain.id, addr);
       const publicPaid = orders.filter((o) => PUBLIC_STATUSES.includes(o.status));
       const info = publicPaid.find((o) => o.kind === 'info');
-      return {
+      out.push({
         chainId: chain.id,
         tokenAddress: addr,
         paid: Boolean(info),
@@ -243,7 +239,8 @@ export function registerPublicApi(app) {
           type: o.kind === 'info' ? 'tokenInfo' : 'boost', status: o.status,
           amount: o.price_micros / 1e6, paymentTimestamp: o.paid_at,
         })),
-      };
-    });
+      });
+    }
+    return out;
   });
 }
