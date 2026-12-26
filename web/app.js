@@ -325,7 +325,7 @@ function listPage() {
     h('p', { class: 'lead' }, `$${cfg.infoPrice} adds your coin’s story and links, and puts $${ads.toFixed(2)} of it into ads for the right people.`),
     h('div', { class: 'card' }, form),
     me ? null : h('p', { class: 'note' }, 'You will be asked to log in with your wallet before the order is created.'),
-    h('p', { class: 'soft small' }, `We keep ${cfg.cut}% to run the site and reviews. The rest is ad budget. Every listing and ad is reviewed by a person before it runs.`)));
+    h('p', { class: 'soft small' }, `We keep ${cfg.cut}% to run the site and reviews. The rest is ad budget. Payments are checked on-chain and listings are approved automatically once the USDC arrives.`)));
 }
 
 // ---------- order ----------
@@ -367,7 +367,9 @@ async function orderPage(id) {
       main = h('p', { class: 'note' }, `${o.status === 'refunded' ? 'This order was refunded.' : 'This order was declined and will be refunded.'} ${o.note || ''}`);
     } else {
       main = h('div', null,
-        h('p', null, `Status: ${o.status}. A person reviews every campaign before ads run.`),
+        h('p', null, o.status === 'approved' || o.status === 'live' || o.status === 'done'
+          ? 'Payment confirmed. Your listing is live and appears in the Promoted strip.'
+          : `Status: ${LABEL[o.status] || o.status}.`),
         o.details?.description ? h('p', null, o.details.description) : null,
         h('p', { class: 'soft small' }, o.txHash ? `Transaction: ${o.txHash}` : ''));
     }
@@ -413,7 +415,7 @@ function howPage() {
         h('li', null, 'Log in with your wallet: Phantom pays with USDC on Solana, MetaMask with USDC on Base.'),
         h('li', null, 'Press Pay and approve it in your wallet.'),
         h('li', null, 'Follow the campaign under My coins.'))),
-    h('p', { class: 'note' }, 'This is an open-source demo. Ads are not wired to a live Telegram Ads account; orders move through review and approval by the admin.')));
+    h('p', { class: 'note' }, 'Payments are verified on-chain and listings are approved automatically. Ads are not wired to a live Telegram Ads account; that part is manual.')));
 }
 
 // ---------- admin ----------

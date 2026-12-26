@@ -131,8 +131,10 @@ export function registerOrders(app) {
     }
 
     const ts = now();
-    await dbRun(`UPDATE orders SET status = 'planning', tx_hash = ?, tx_from = ?, paid_at = ?, updated_at = ? WHERE id = ?`,
-      txHash, verified.from, ts, ts, o.id);
+    const nextStatus = config.autoApprove ? 'approved' : 'planning';
+    const note = config.autoApprove && !o.note ? 'Payment confirmed on-chain. Listing approved automatically.' : o.note;
+    await dbRun(`UPDATE orders SET status = ?, tx_hash = ?, tx_from = ?, paid_at = ?, note = ?, updated_at = ? WHERE id = ?`,
+      nextStatus, txHash, verified.from, ts, note, ts, o.id);
     return { ...publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', o.id)), txHash };
   });
 

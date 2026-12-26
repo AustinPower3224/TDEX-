@@ -63,6 +63,7 @@ app.get('/api/config', async () => ({
     evm: Boolean(config.treasuryEvm),
     solana: Boolean(config.treasurySol),
   },
+  autoApprove: config.autoApprove,
 }));
 
 // ---------- market ----------
