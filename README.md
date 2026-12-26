@@ -52,7 +52,8 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `TREASURY_SOL` | Wallet that receives USDC on Solana |
 | `BASE_RPC` / `SOLANA_RPC` | Used to verify payments (use a paid RPC in production) |
 | `PAYMENTS_ENABLED` | `false` disables checkout |
-| `DATA_DIR` | Where `TDEX.db` lives (default `./data`) |
+| `DATA_DIR` | Where `tdex.db` and `uploads/` live (default `./data`, use `/data` in Docker) |
+| `INFO_PRICE` / `BOOSTS` / `CUT_PERCENT` | Pricing: default $45 listing, 22.5/45/90/225/450 boosts, 15% platform cut |
 
 Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`) and can be overridden with env vars `INFO_PRICE`, `BOOSTS`, `CUT_PERCENT`. Defaults: listing $45, boosts 22.5/45/90/225/450, cut 15% — priced 10% under the $50 / $25–$500 competitor.
 
@@ -133,12 +134,39 @@ web/
 
 ## Deploy
 
-Any Node host works; Railway, Fly.io or a small VPS with Caddy are good fits.
+### Railway (recommended)
 
-- Put `data/` on a persistent volume or switch `db.js` to Postgres for scale.
-- Set `NODE_ENV=production` so session cookies are `Secure`.
-- Use a dedicated RPC (Alchemy/QuickNode/Helius) so payment verification does not hit public rate limits.
-- Terminate TLS at the proxy; the app already sets a strict CSP (`script-src 'self'`).
+1. Create a new Railway project from the GitHub repo (it detects `Dockerfile` + `railway.json`).
+2. Add a **Volume** mounted at `/data` (SQLite + uploaded images live there).
+3. Set variables:
+
+```
+NODE_ENV=production
+DATA_DIR=/data
+SESSION_SECRET=<long random string>
+ADMIN_KEY=<long random string>
+TREASURY_EVM=0x...        # wallet that receives USDC on Base
+TREASURY_SOL=...          # wallet that receives USDC on Solana
+INFO_PRICE=45
+CUT_PERCENT=15
+PAYMENTS_ENABLED=true
+```
+
+4. Deploy. Railway gives you an HTTPS URL; open `/admin` with your `ADMIN_KEY`.
+5. Send a small real test order (USDC on Base or Solana) and check the wallet received the exact amount, then mark the order refunded from `/admin` if you want to return it.
+
+### Any Docker host / VPS
+
+```bash
+docker build -t tdex .
+docker run -d --name tdex -p 3000:3000 -v tdex-data:/data --env-file .env tdex
+```
+
+Put Caddy/nginx in front for TLS; the app already sets CSP and `trustProxy`.
+
+### Environment variables
+
+See the Configuration table above. For production also set `DATA_DIR=/data`; the `.env.example` file lists every variable.
 
 ## What is intentionally not included
 
