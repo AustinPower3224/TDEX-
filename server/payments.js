@@ -3,7 +3,9 @@ import {
 } from 'viem';
 import { base } from 'viem/chains';
 import { Connection, PublicKey, Transaction, ComputeBudgetProgram } from '@solana/web3.js';
-import { getAssociatedTokenAddressSync, createTransferInstruction, TOKEN_PROGRAM_ID } from '@solana/spl-token';
+import {
+  getAssociatedTokenAddressSync, createTransferInstruction, createAssociatedTokenAccountIdempotentInstruction, TOKEN_PROGRAM_ID,
+} from '@solana/spl-token';
 import { config, USDC } from './config.js';
 
 const ERC20_ABI = parseAbi([
@@ -40,9 +42,13 @@ export async function buildPayment(order, walletKind) {
     if (!info) throw Object.assign(new Error('Your wallet has no USDC account on Solana. Buy USDC first.'), { status: 400 });
     const { blockhash } = await conn.getLatestBlockhash();
     const tx = new Transaction({ feePayer: from, recentBlockhash: blockhash }).add(
-      ComputeBudgetProgram.setComputeUnitLimit({ units: 60_000 }),
-      createTransferInstruction(source, dest, from, BigInt(order.price_micros), [], TOKEN_PROGRAM_ID),
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 80_000 }),
     );
+    // first payment to a fresh treasury wallet: create its USDC token account (idempotent)
+    if (!(await conn.getAccountInfo(dest))) {
+      tx.add(createAssociatedTokenAccountIdempotentInstruction(from, dest, treasury, mint));
+    }
+    tx.add(createTransferInstruction(source, dest, from, BigInt(order.price_micros), [], TOKEN_PROGRAM_ID));
     const serialized = tx.serialize({ requireAllSignatures: false }).toString('base64');
     return { chain: 'solana', transaction: serialized };
   }
