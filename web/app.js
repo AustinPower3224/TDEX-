@@ -189,6 +189,31 @@ function shareLinks(url, text) {
     telegram: `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`,
   };
 }
+// Block explorer links per chain (transactions + wallets). Unknown chains return null so links are rendered as plain text.
+function explorerFor(chain) {
+  const map = {
+    solana: ['https://solscan.io', '/tx/', '/account/'],
+    ethereum: ['https://etherscan.io', '/tx/', '/address/'],
+    base: ['https://basescan.org', '/tx/', '/address/'],
+    bsc: ['https://bscscan.com', '/tx/', '/address/'],
+    arbitrum: ['https://arbiscan.io', '/tx/', '/address/'],
+    polygon: ['https://polygonscan.com', '/tx/', '/address/'],
+    avalanche: ['https://snowtrace.io', '/tx/', '/address/'],
+  };
+  const m = map[chain];
+  return m ? { tx: (hash) => `${m[0]}${m[1]}${hash}`, addr: (a) => `${m[0]}${m[2]}${a}` } : null;
+}
+const extLink = (href, text) => h('a', { class: 'ext-link', href, target: '_blank', rel: 'noopener noreferrer' }, text);
+const compactNum = (v) => {
+  if (v === null || v === undefined || !Number.isFinite(Number(v))) return '–';
+  const n = Number(v), a = Math.abs(n);
+  if (a >= 1e12) return (n / 1e12).toFixed(2) + 'T';
+  if (a >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (a >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (a >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+};
+const fmtPct = (v) => `${(Number(v) || 0).toFixed(2)}%`;
 
 const hue = (s) => {
   let x = 7;
@@ -825,6 +850,61 @@ function communityCard({ chain, address, sym, d }) {
     formBox);
 }
 
+// ---------- holders (top wallets holding the token, like a trading terminal) ----------
+const HOLDER_COLORS = ['#7c5cff', '#3b82f6', '#22d3ee', '#2dd4bf', '#34d399', '#a3e635', '#fbbf24', '#fb923c', '#f87171', '#e879f9'];
+function holdersCard(chain, address) {
+  const wrap = h('section', { class: 'card holders-card' }, h('h2', null, 'Holders'), h('p', { class: 'loader' }, 'Loading top holders…'));
+  const ex = explorerFor(chain);
+  const sourceName = (s) => (s === 'rugcheck' ? 'RugCheck' : 'GoPlus');
+  api(`/holders/${chain}/${encodeURIComponent(address)}`).then((d) => {
+    const list = d.holders || [];
+    if (!list.length) {
+      wrap.replaceChildren(
+        h('div', { class: 'row holders-head' }, h('h2', null, 'Holders')),
+        h('p', { class: 'soft small' }, d.source === 'rugcheck'
+          ? 'RugCheck has no holder breakdown for this token yet — new tokens can take a few minutes to show up.'
+          : 'This data source has no holder breakdown for this token yet.'));
+      return;
+    }
+    const top10 = Number(d.top10Pct) || 0;
+    const top1 = Number(d.top1Pct) || 0;
+    const others = Math.max(0, 100 - top10);
+    const bar = h('div', { class: 'holders-bar', role: 'img', 'aria-label': `Top 10 holders own ${top10.toFixed(1)}% of supply` },
+      list.slice(0, 10).map((x, i) => h('span', {
+        class: 'holder-seg',
+        style: { width: `${Math.max(0, Math.min(100, Number(x.pct) || 0))}%`, background: HOLDER_COLORS[i % HOLDER_COLORS.length] },
+        title: `#${i + 1} ${x.label || x.address} — ${fmtPct(x.pct)}`,
+      })),
+      others > 0.01 ? h('span', { class: 'holder-seg others', style: { width: `${others}%` }, title: `Everyone else — ${others.toFixed(2)}%` }) : null);
+    const stats = h('div', { class: 'row holders-stats' },
+      h('span', { class: `pill${top10 > 50 ? ' warn' : ''}` }, 'Top 10 ', h('b', null, `${top10.toFixed(1)}%`)),
+      h('span', { class: 'pill' }, 'Top 1 ', h('b', null, `${top1.toFixed(2)}%`)),
+      d.totalHolders ? h('span', { class: 'pill' }, h('b', null, Number(d.totalHolders).toLocaleString('en-US')), ' holders') : null,
+      d.supply ? h('span', { class: 'pill hide-sm' }, 'Supply ', h('b', null, compactNum(d.supply))) : null);
+    const rows = list.map((x, i) => h('tr', null,
+      h('td', { class: 'soft small' }, String(i + 1)),
+      h('td', null, ex
+        ? h('a', { class: 'ext-link mono', href: ex.addr(x.address), target: '_blank', rel: 'noopener noreferrer', title: x.address }, short(x.address))
+        : h('span', { class: 'mono', title: x.address }, short(x.address)),
+        x.label ? [' ', h('span', { class: 'holder-tag known' }, x.label)] : null,
+        x.insider ? [' ', h('span', { class: 'holder-tag warn' }, 'Insider')] : null,
+        !x.label && x.isContract ? [' ', h('span', { class: 'holder-tag' }, 'Contract')] : null),
+      h('td', { class: 'num' }, fmtPct(x.pct)),
+      h('td', { class: 'num soft' }, compactNum(x.amount))));
+    wrap.replaceChildren(
+      h('div', { class: 'row holders-head' }, h('h2', null, 'Holders'), h('span', { class: 'soft small' }, `Top ${list.length} wallets by balance`)),
+      bar, stats,
+      h('div', { class: 'table-scroll plain' }, h('table', { class: 'board-table holders-table' },
+        h('thead', null, h('tr', null, h('th', null, '#'), h('th', null, 'Holder'), h('th', { class: 'num' }, '% supply'), h('th', { class: 'num' }, 'Amount'))),
+        h('tbody', null, rows))),
+      h('p', { class: 'soft small holders-note' }, `Holder data via ${sourceName(d.source)}, refreshed every 10 minutes. Percentages are of total supply — liquidity pools and burn addresses can appear as holders. Click any wallet to open it on the explorer.`));
+  }).catch((e) => {
+    wrap.replaceChildren(h('div', { class: 'row holders-head' }, h('h2', null, 'Holders')),
+      h('p', { class: 'soft small' }, e.message || 'Holder data is unavailable right now.'));
+  });
+  return wrap;
+}
+
 // ---------- coin page ----------
 let cleanup = null;
 async function poolPage(chain, address) {
@@ -897,48 +977,111 @@ async function poolPage(chain, address) {
       h('p', { class: 'soft small safety-src' }, `Automated check by ${s.source === 'rugcheck' ? 'RugCheck' : 'GoPlus'}. Not financial advice — always do your own research.`));
   }).catch(() => safetyBox.remove());
 
-  // live trades feed
+  // live trades feed + active wallets (wallets aggregated from the recent swaps)
+  const ex = explorerFor(chain);
   const tradesBody = h('tbody');
+  const walletsBody = h('tbody');
   const tradesSummary = h('span', { class: 'soft small' });
-  const tradesCard = h('section', { class: 'card trades-card' },
-    h('div', { class: 'row trades-head' }, h('h2', null, 'Live trades'), tradesSummary),
-    h('div', { class: 'table-scroll plain' }, h('table', { class: 'board-table trades-table' },
-      h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Type'), h('th', { class: 'num' }, `Amount ${sym}`), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Value'), h('th', { class: 'hide-sm' }, 'Wallet'))),
-      tradesBody)),
-    h('p', { class: 'soft small trades-note' }, 'Last 30 swaps on this pair, refreshed every few seconds.'));
   const shortTime = (t) => {
     const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
     return s < 60 ? `${Math.floor(s)}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
   };
+  let tradeFilter = 'all';
+  let lastTrades = [];
+  const TRADE_FILTERS = [['all', 'All'], ['buy', 'Buys'], ['sell', 'Sells'], ['big', '≥ $1k']];
+  const filterBtns = TRADE_FILTERS.map(([key, label]) => h('button', {
+    type: 'button', class: `pill-btn${key === 'all' ? ' on' : ''}`, 'aria-pressed': key === 'all' ? 'true' : 'false',
+    onclick: () => {
+      tradeFilter = key;
+      filterBtns.forEach((b) => { const on = b.dataset.key === key; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+      paintTrades();
+    },
+  }, label));
+  filterBtns.forEach((b, i) => { b.dataset.key = TRADE_FILTERS[i][0]; });
+  const paintTrades = () => {
+    const shown = lastTrades.filter((t) => (tradeFilter === 'all' ? true : tradeFilter === 'big' ? (Number(t.usd) || 0) >= 1000 : t.kind === tradeFilter));
+    if (!shown.length) {
+      tradesBody.replaceChildren(h('tr', null, h('td', { colspan: 7, class: 'soft' }, lastTrades.length ? 'No trades match this filter.' : 'No trades yet.')));
+      return;
+    }
+    tradesBody.replaceChildren(...shown.map((t) => {
+      const side = t.kind === 'buy';
+      return h('tr', null,
+        h('td', { class: 'soft small' }, h('span', { title: new Date(t.at).toLocaleString() }, shortTime(t.at))),
+        h('td', null, h('span', { class: `side ${side ? 'buy' : 'sell'}` }, side ? 'Buy' : 'Sell')),
+        h('td', { class: 'num' }, t.amount !== null && t.amount !== undefined ? Number(t.amount).toLocaleString('en-US', { maximumFractionDigits: 4 }) : '–'),
+        h('td', { class: 'num soft' }, usd(t.price)),
+        h('td', { class: 'num' }, usd(t.usd)),
+        h('td', { class: 'hide-sm soft small' }, t.wallet ? (ex ? extLink(ex.addr(t.wallet), short(t.wallet)) : short(t.wallet)) : '–'),
+        h('td', { class: 'hide-sm soft small' }, t.tx ? (ex ? extLink(ex.tx(t.tx), short(t.tx)) : short(t.tx)) : '–'));
+    }));
+  };
+  const tradesCard = h('section', { class: 'card trades-card' },
+    h('div', { class: 'row trades-head' }, h('h2', null, 'Live trades'), tradesSummary),
+    h('div', { class: 'row trade-filters', role: 'group', 'aria-label': 'Filter trades' }, filterBtns),
+    h('div', { class: 'table-scroll plain' }, h('table', { class: 'board-table trades-table' },
+      h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Type'), h('th', { class: 'num' }, `Amount ${sym}`), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Value'), h('th', { class: 'hide-sm' }, 'Wallet'), h('th', { class: 'hide-sm' }, 'Tx'))),
+      tradesBody)),
+    h('p', { class: 'soft small trades-note' }, 'Last 30 swaps on this pair, refreshed every few seconds. Click a wallet or transaction to open it on the explorer.'));
+
+  const walletsCard = h('section', { class: 'card wallets-card' },
+    h('div', { class: 'row trades-head' }, h('h2', null, 'Active wallets'), h('span', { class: 'soft small' }, 'From the last 30 swaps')),
+    h('div', { class: 'table-scroll plain' }, h('table', { class: 'board-table wallets-table' },
+      h('thead', null, h('tr', null, h('th', null, 'Wallet'), h('th', { class: 'num' }, 'Trades'), h('th', { class: 'num' }, 'Bought'), h('th', { class: 'num' }, 'Sold'), h('th', { class: 'num' }, 'Net'), h('th', { class: 'num hide-sm' }, 'Last'))),
+      walletsBody)),
+    h('p', { class: 'soft small trades-note' }, 'Wallets seen in the live trades feed, aggregated by bought and sold USD (not profit and loss). Click a wallet to open it on the explorer.'));
+
   const loadTrades = async () => {
     try {
       const { trades } = await api(`/trades/${chain}/${encodeURIComponent(p.address)}`);
-      if (!trades.length) {
+      lastTrades = trades || [];
+      if (!lastTrades.length) {
         tradesSummary.textContent = '';
-        tradesBody.replaceChildren(h('tr', null, h('td', { colspan: 6, class: 'soft' }, 'No trades yet.')));
+        paintTrades();
+        walletsBody.replaceChildren(h('tr', null, h('td', { colspan: 6, class: 'soft' }, 'No wallet activity yet.')));
         return;
       }
       let buysN = 0, sellsN = 0, usdVol = 0;
       const makers = new Set();
-      for (const t of trades) {
+      const byWallet = new Map();
+      for (const t of lastTrades) {
         if (t.kind === 'buy') buysN++; else sellsN++;
-        usdVol += Number(t.usd) || 0;
-        if (t.wallet) makers.add(t.wallet);
+        const val = Number(t.usd) || 0;
+        usdVol += val;
+        if (!t.wallet) continue;
+        makers.add(t.wallet);
+        const w = byWallet.get(t.wallet) || { wallet: t.wallet, n: 0, bought: 0, sold: 0, last: null };
+        w.n++;
+        if (t.kind === 'buy') w.bought += val; else w.sold += val;
+        if (!w.last || new Date(t.at) > new Date(w.last)) w.last = t.at;
+        byWallet.set(t.wallet, w);
       }
       tradesSummary.textContent = `${buysN} buys · ${sellsN} sells · ${compactUsd(usdVol)} volume · ${makers.size} wallets`;
-      tradesBody.replaceChildren(...trades.map((t) => {
-        const side = t.kind === 'buy';
+      paintTrades();
+      const wallets = [...byWallet.values()].sort((a, b) => (b.bought + b.sold) - (a.bought + a.sold)).slice(0, 8);
+      walletsBody.replaceChildren(...wallets.map((w) => {
+        const net = w.bought - w.sold;
+        const netCls = net > 0 ? ' net-in' : net < 0 ? ' net-out' : '';
         return h('tr', null,
-          h('td', { class: 'soft small' }, h('span', { title: new Date(t.at).toLocaleString() }, shortTime(t.at))),
-          h('td', null, h('span', { class: `side ${side ? 'buy' : 'sell'}` }, side ? 'Buy' : 'Sell')),
-          h('td', { class: 'num' }, t.amount !== null && t.amount !== undefined ? Number(t.amount).toLocaleString('en-US', { maximumFractionDigits: 4 }) : '–'),
-          h('td', { class: 'num soft' }, usd(t.price)),
-          h('td', { class: 'num' }, usd(t.usd)),
-          h('td', { class: 'hide-sm soft small' }, t.wallet ? short(t.wallet) : '–'));
+          h('td', null, ex ? extLink(ex.addr(w.wallet), short(w.wallet)) : h('span', { class: 'mono' }, short(w.wallet))),
+          h('td', { class: 'num' }, String(w.n)),
+          h('td', { class: 'num' }, compactUsd(w.bought)),
+          h('td', { class: 'num' }, compactUsd(w.sold)),
+          h('td', { class: `num${netCls}` }, `${net > 0 ? '+' : net < 0 ? '−' : ''}${compactUsd(Math.abs(net))}`),
+          h('td', { class: 'num soft small hide-sm' }, `${ago(w.last)} ago`));
       }));
-    } catch { tradesSummary.textContent = 'Live trades are unavailable right now.'; }
+    } catch {
+      tradesSummary.textContent = 'Live trades are unavailable right now.';
+      if (!lastTrades.length) {
+        tradesBody.replaceChildren(h('tr', null, h('td', { colspan: 7, class: 'soft' }, 'Live trades are unavailable right now.')));
+        walletsBody.replaceChildren(h('tr', null, h('td', { colspan: 6, class: 'soft' }, 'Live trades are unavailable right now.')));
+      }
+    }
   };
   loadTrades();
+
+  // top holders + supply concentration (loads independently)
+  const holdersBox = holdersCard(chain, baseAddr);
 
   // buy links
   const buys = buyLinks(chain, baseAddr);
@@ -1017,7 +1160,9 @@ async function poolPage(chain, address) {
     communityBox,
     aboutFallback,
     buyCard,
+    holdersBox,
     tradesCard,
+    walletsCard,
     boostCard,
     badgeCard,
     otherBox,

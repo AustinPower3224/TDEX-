@@ -13,7 +13,8 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - **Community takeovers & edits** — a paid listing is never removed. If a coin's original team/community is gone, anyone can open the coin page and send a takeover or edit proposal (new story, links, logo/banner + a short reason). Requests wait as `pending` until the admin approves or rejects them in `/admin`; an approved request updates the listing immediately and adds a "Community updated" pill. Limits: 3 open requests per coin, 8 per connection per day.
 - **Watchlist & recent coins** — star any coin on the boards or its page; stored locally in the browser (no account). The search box remembers recently opened coins.
 - **Token safety** — RugCheck (Solana) and GoPlus (EVM) risk reports normalised into a Low / Caution / High risk badge with flags (mint/freeze authority, holder concentration, liquidity locked, honeypot, taxes, owner privileges…). Shown on boards, the screener and coin pages; cached 10 min in memory and persisted stale-safe for 24 h.
-- **Live trades feed** — last 30 swaps on the coin page with side, base amount, price, USD value and wallet, refreshed every 8 s.
+- **Live trades feed** — last 30 swaps on the coin page with side, base amount, price, USD value, wallet and transaction hash, refreshed every 8 s. Filter by All / Buys / Sells / ≥ $1k; every wallet and tx links to the block explorer (Solscan, Etherscan, Basescan, BscScan, Arbiscan, Polygonscan, Snowtrace). An "Active wallets" table aggregates those swaps per wallet: trades, bought, sold and net USD.
+- **Holders** — top holders table with a supply-distribution bar (top 10 segments + rest), top-10 / top-1 concentration, total holders and supply. RugCheck on Solana (top 20, with insider / known-account labels), GoPlus on EVM (top 10). Wallet rows link to the explorer; cached 10 min in memory and persisted for 24 h stale fallback.
 - **Buy links, share buttons, copy CA** — Jupiter/Raydium (Solana), Uniswap/Aerodrome (Base), PancakeSwap (BNB), Trader Joe (Avalanche), Uniswap (Ethereum/Arbitrum/Polygon) plus X/Telegram share and copy-address/link buttons.
 - **Wallet-less checkout** — no login or wallet connection to pay. Creating a listing returns a Solana (or Base) USDC address plus the exact amount due (e.g. `45.004213` USDC) and a QR code; the buyer sends from any wallet or exchange.
 - **Paid listings** — $45 adds a coin's story and links. Listings are permanent once paid (like DexScreener): they are never expired or auto-removed. 15% platform fee, 85% ad budget.
@@ -82,7 +83,8 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | GET | `/api/search?q=` | — | Search pools (GeckoTerminal) |
 | GET | `/api/pool/:chain/:address` | — | Pool data, token info, paid listing |
 | GET | `/api/screener/:chain?tab=new\|top` | — | Screener pairs (up to 48, new + top volume) with `socials`, `buys`, `sells` |
-| GET | `/api/trades/:chain/:address` | — | Last 30 trades for a pool (kind, base amount, price, USD, wallet) |
+| GET | `/api/trades/:chain/:address` | — | Last 30 trades for a pool (kind, base amount, price, USD, wallet, tx hash) |
+| GET | `/api/holders/:chain/:address` | — | Top holders + supply concentration (`holders[]`, `top1Pct`, `top10Pct`, `totalHolders`, `supply`, `source`) — RugCheck on Solana, GoPlus on EVM |
 | GET | `/api/boards/:chain?tab=` | — | Trending / new / gainers / losers pools for the home page |
 | GET | `/api/tokens/:chain/:address` | — | All pools for a token, token info, paid listing |
 | GET | `/api/safety/:chain/:addresses` | — | Risk summary (`low`/`medium`/`high`/`unknown`, score, flags, source) for up to 30 comma-separated addresses — RugCheck on Solana, GoPlus on EVM |
@@ -155,6 +157,7 @@ server/
   auth.js       nonce login (EVM + Solana), sessions
   market.js     GeckoTerminal / DexScreener proxy with cache, trades, screener
   safety.js     RugCheck + GoPlus token risk scoring with memory/DB cache
+  holders.js    RugCheck + GoPlus top holders and supply concentration, cached
   portfolio.js  read-only Solana wallet balances + DexScreener valuations
   og.js         per-route meta tags, OG PNG renderer (Resvg), SVG badge, robots.txt, sitemap
   telegram.js   optional bot auto-post for paid listings and boosts
@@ -234,6 +237,7 @@ Every paid listing or boost is then posted once, when the payment is credited, w
 - Solana: [RugCheck](https://rugcheck.xyz) public report API (no key). Scores are computed from mint/freeze authority, RugCheck risk flags, top-10 holder concentration and liquidity locked %.
 - Ethereum, Base, BNB Chain, Arbitrum, Polygon, Avalanche: [GoPlus](https://gopluslabs.io) token security API (no key) — honeypot, taxes, mintable, owner privileges, open source, proxy, holder count.
 - Results are cached in memory for 10 minutes, persisted in `market_cache` and served stale (up to 24 h) if the upstream API is down. Badges are informational, not financial advice.
+- The Holders card uses the same two sources: RugCheck `topHolders` (owners, %, insider flag, known-account labels) and GoPlus `holders` (address, %, contract tag) plus `holder_count`.
 
 ## What is intentionally not included
 

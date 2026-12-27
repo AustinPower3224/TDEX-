@@ -842,6 +842,34 @@ td.act-cell .trade-btn { min-width: 82px; }
 .side { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 700; }
 .side.buy { background: rgba(61, 240, 180, 0.13); color: #3df0b4; }
 .side.sell { background: rgba(255, 97, 135, 0.13); color: #ff6b8f; }
+
+/* ---------- holders + wallet/trade detail ---------- */
+.ext-link { color: #8fd8ff; text-decoration: none; border-bottom: 1px dotted rgba(143, 216, 255, 0.35); }
+.ext-link:hover { color: #c4ecff; border-bottom-color: rgba(196, 236, 255, 0.7); }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.holders-head { margin-bottom: 10px; gap: 6px 12px; justify-content: space-between; }
+.holders-head h2 { margin: 0; }
+.holders-bar { display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: rgba(124, 156, 255, 0.08); border: 1px solid var(--line); }
+.holder-seg { display: block; height: 100%; min-width: 1px; }
+.holder-seg + .holder-seg { box-shadow: -1px 0 0 rgba(4, 8, 18, 0.55); }
+.holder-seg.others { background: rgba(124, 156, 255, 0.16); }
+.holders-stats { gap: 6px 8px; margin: 10px 0 8px; }
+.holders-stats .pill { background: rgba(255, 255, 255, 0.035); border: 1px solid var(--line); color: var(--soft); font-weight: 500; }
+.holders-stats .pill b { color: #e7edfb; margin-left: 4px; font-weight: 700; }
+.holders-stats .pill.warn { border-color: rgba(255, 199, 107, 0.45); background: rgba(255, 199, 107, 0.08); }
+.holders-stats .pill.warn b { color: #ffd27a; }
+.holders-table th, .holders-table td { padding: 8px 10px; font-size: 13px; }
+.holder-tag { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em; background: rgba(124, 156, 255, 0.12); color: #a9bcff; vertical-align: middle; }
+.holder-tag.known { background: rgba(63, 240, 201, 0.1); color: #6ff5dc; }
+.holder-tag.warn { background: rgba(255, 97, 135, 0.12); color: #ff8ca7; }
+.holders-note { margin: 6px 0 0; }
+.trade-filters { gap: 6px; margin: 6px 0 8px; }
+.pill-btn { padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.025); color: var(--soft); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: color 0.15s, border-color 0.15s, background 0.15s; }
+.pill-btn:hover { color: #e7edfb; border-color: rgba(124, 156, 255, 0.42); }
+.pill-btn.on { background: rgba(124, 156, 255, 0.16); border-color: rgba(124, 156, 255, 0.5); color: #dbe4ff; }
+.wallets-table th, .wallets-table td { padding: 9px 10px; font-size: 13px; }
+.net-in { color: #3df0b4; font-weight: 600; }
+.net-out { color: #ff8ca7; font-weight: 600; }
 .table-scroll.plain { border: 0; border-radius: 0; background: transparent; }
 
 .badge-preview { margin-top: 10px; }

@@ -11,6 +11,7 @@ import { registerCommunity } from './community.js';
 import { syncSolanaPayments } from './payments.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards, screener } from './market.js';
 import { safetyFor, safetyBatch } from './safety.js';
+import { holdersFor } from './holders.js';
 import { solanaPortfolio } from './portfolio.js';
 import {
   metaForPath, injectHtml, readTemplate, ogDefaultPng, ogPng, badgeSvg, robotsTxt, sitemapXml,
@@ -98,6 +99,12 @@ app.get('/api/safety/:chain/:addresses', async (req) => {
   const list = String(req.params.addresses).split(',').map((s) => s.trim()).filter(Boolean).slice(0, 30);
   if (!list.length) return { chain: chain.id, results: {} };
   return { chain: chain.id, results: await safetyBatch(chain.id, list) };
+});
+
+// Top holders + supply concentration: RugCheck (Solana) / GoPlus (EVM), cached 10 min + stale fallback in DB.
+app.get('/api/holders/:chain/:address', async (req) => {
+  networkOf(req.params.chain);
+  return holdersFor(req.params.chain, req.params.address);
 });
 
 app.get('/api/promoted', async () => {
