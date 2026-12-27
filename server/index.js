@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
+import { syncSolanaPayments } from './payments.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards } from './market.js';
 import { dbGet, dbAll, initDb, usingTurso } from './db.js';
 
@@ -185,6 +186,12 @@ app.setNotFoundHandler((req, reply) => {
 if (process.env.NODE_ENV !== 'test') {
   await app.listen({ port: config.port, host: config.host });
   app.log.info(`${config.siteName} listening on http://localhost:${config.port} (db: ${usingTurso ? 'Turso' : 'local SQLite file'})`);
+  // Background watcher for wallet-less Solana checkout: credits orders as USDC lands in the treasury.
+  if (config.paymentsEnabled && config.treasurySol) {
+    setInterval(() => {
+      syncSolanaPayments().catch((err) => app.log.warn({ err }, 'Solana payment scan failed'));
+    }, 20_000).unref?.();
+  }
 }
 
 export { app };

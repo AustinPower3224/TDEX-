@@ -9,9 +9,10 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side, stale-while-limited).
 - **DexScreener-style home** — tabs for Trending, New pairs, Gainers and Losers per chain, plus an "All pairs" table on each coin page and 15-second live refresh.
 - **Promoted strip** — approved paid listings appear in a separate promoted strip on the home page.
-- **Wallet login** — MetaMask (EVM) and Phantom (Solana). Sign a nonce, get a session cookie. Never asks for keys.
+- **Wallet-less checkout** — no login or wallet connection to pay. Creating a listing returns a Solana (or Base) USDC address plus the exact amount due (e.g. `45.004213` USDC) and a QR code; the buyer sends from any wallet or exchange.
 - **Paid listings** — $45 adds a coin's story and links. 15% platform fee, 85% ad budget.
-- **USDC checkout** — server builds the exact USDC transfer (ERC-20 `transfer` on Base, SPL token transfer on Solana) and verifies it on-chain before marking the order paid. Unique micro-USDC amounts link each payment to its order.
+- **Automatic on-chain detection** — the server watches the treasury USDC account and matches incoming transfers by exact amount, or verifies a pasted transaction signature. A transaction pays at most one order, and orders are credited only after the transfer is confirmed on-chain.
+- **Optional wallet login** — MetaMask (EVM) and Phantom (Solana) can still log in to keep an account's orders together. Sign a nonce, get a session cookie. Never asks for keys. Guest orders are accessed through their private order link.
 - **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor).
 - **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and stored in the database and served from `/uploads/`.
 - **Instant approval** — once the USDC payment is verified on-chain the order is approved automatically (`AUTO_APPROVE=true` by default) and the listing appears in the Promoted strip. Set `AUTO_APPROVE=false` to keep the manual review step.
@@ -75,30 +76,30 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | POST | `/api/login` | — | `{ nonce, signature }` → session cookie |
 | POST | `/api/logout` | cookie | Clear session |
 | GET | `/api/me` | cookie | Current wallet |
-| POST | `/api/orders` | cookie | Create an `info` or `boost` order |
-| GET | `/api/orders/:id` | — | Public view of an order (private link) |
+| POST | `/api/orders` | — | Create an `info` order (guest or logged in) or a `boost` order (cookie) |
+| GET | `/api/orders/:id` | — | Public view of an order, including the payment address, exact amount and QR link while unpaid |
+| POST | `/api/orders/:id/check` | — | Poll for payment: scans the treasury USDC account, credits the order if found |
+| GET | `/api/orders/:id/qr.svg` | — | Solana Pay QR code (address + exact amount) for an unpaid order |
 | GET | `/api/account` | cookie | Orders of the logged-in wallet |
-| POST | `/api/orders/:id/pay` | cookie (owner) | Build the USDC payment transaction |
-| POST | `/api/orders/:id/sent` | cookie (owner) | Submit tx hash; verified on-chain, then `planning` |
-| POST | `/api/orders/:id/edit` | cookie (owner) | Edit coin info for a paid listing |
-| POST | `/api/orders/:id/images/:kind` | cookie (owner) | Upload `logo` (≤1 MB) or `banner` (≤3 MB), PNG/JPEG/WebP |
+| POST | `/api/orders/:id/pay` | cookie (owner) | Optional: build a USDC transaction for a connected wallet |
+| POST | `/api/orders/:id/sent` | order link or cookie (owner) | Submit a tx signature; verified on-chain, then `planning`/auto-approved |
+| POST | `/api/orders/:id/edit` | order link or cookie (owner) | Edit coin info for a paid listing |
+| POST | `/api/orders/:id/images/:kind` | order link or cookie (owner) | Upload `logo` (≤1 MB) or `banner` (≤3 MB), PNG/JPEG/WebP |
 | GET | `/api/admin/orders` | `x-admin-key` | List orders |
 | POST | `/api/admin/orders/:id/:action` | `x-admin-key` | `approve`, `start`, `finish`, `reject`, `refund` (optional `{ note }`) |
 | GET | `/api/v1/paid/:chain/:addresses` | — | Paid status for up to 30 comma-separated addresses |
 
-## Payment flow
+## Payment flow (direct USDC transfer, no wallet connection)
 
-1. `POST /api/orders` creates an order with a unique amount (e.g. `50.004213` USDC) and `awaiting_payment` status.
-2. `POST /api/orders/:id/pay` returns, from the server only:
-   - Base: `{ chain: "base", from, to: <USDC contract>, data: <transfer(to, amount)>, value: "0x0" }`
-   - Solana: `{ chain: "solana", transaction: "<base64 serialized tx>" }`
-3. The wallet signs and sends it. The client submits the tx hash to `/sent`.
-4. The server reads the transaction from the chain and checks:
-   - Base: confirmed receipt, `Transfer` log to `TREASURY_EVM` on the USDC contract totaling exactly the order amount, sender equals the order wallet.
-   - Solana: confirmed parsed transaction, SPL `transfer`/`transferChecked` from the buyer's USDC ATA to the treasury's USDC ATA totaling exactly the order amount.
-5. The tx hash is unique per order; on success status becomes `planning`.
+1. `POST /api/orders` creates an order with `awaiting_payment` status and a unique amount (e.g. `45.004213` USDC = $45 + a micro-USDC offset that is unique among open orders). No login or wallet connection is required.
+2. The order page shows the treasury address, the exact amount, a copy button and (on Solana) a Solana Pay QR code (`solana:<treasury>?amount=45.004213&spl-token=<USDC mint>`). The buyer sends USDC from any wallet or exchange.
+3. The checkout page polls `POST /api/orders/:id/check`; the server scans the treasury's USDC token account (`TREASURY_SOL` for Solana) for confirmed transfers whose destination is the treasury ATA and whose total equals the order amount exactly, then credits the matching order. A background scan also runs every 20 s while the server is awake.
+4. Alternatively the buyer can paste the transaction signature (`/sent`); the server reads the transaction and verifies destination + exact amount. Amounts are never trusted from the client.
+5. A tx signature can be used for one order only (`orders.tx_hash` is unique), and transfers older than the order (beyond a 5-minute clock-skew grace) are ignored. On success the order becomes `planning`, or `approved` immediately when `AUTO_APPROVE=true`.
 
-Never trust a client-reported amount or destination. The destination comes from the server env and is verified again on-chain.
+Base (EVM) payments work the same way: `TREASURY_EVM` receives ERC-20 USDC `Transfer` logs and the order is matched by exact amount; the connected-wallet helpers (`/api/orders/:id/pay` + `web/wallet.js`) remain available for EVM/solana wallet-initiated payments.
+
+Refunds are still manual: send USDC back and mark the order refunded from `/admin`.
 
 ## Admin
 

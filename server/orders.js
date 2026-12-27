@@ -1,22 +1,47 @@
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 import { dbGet, dbAll, dbRun, now } from './db.js';
-import { config, chainById } from './config.js';
+import { config, chainById, USDC } from './config.js';
 import { checkToken } from './market.js';
 import { sameWallet } from './auth.js';
-import { buildPayment, verifyPayment } from './payments.js';
+import { buildPayment, verifyPayment, creditOrder, syncSolanaPayments } from './payments.js';
 
 const bad = (status, error) => Object.assign(new Error(error), { status });
 const orderId = () => crypto.randomUUID();
 const refCode = () => crypto.randomBytes(4).toString('hex').toUpperCase();
 const PUBLIC_STATUSES = ['planning', 'review', 'approved', 'started', 'live', 'done'];
 
+/** Where to send USDC for this order (shown on the checkout page, no connected wallet needed). */
+const payInfo = (o) => {
+  const chain = o.payment_chain || (config.treasurySol ? 'solana' : config.treasuryEvm ? 'base' : '');
+  if (chain === 'solana' && config.treasurySol) {
+    return {
+      chain: 'solana', network: 'Solana', coin: 'USDC', address: config.treasurySol, mint: USDC.solana,
+      amount: o.price_micros / 1e6, amountMicros: o.price_micros, qr: `/api/orders/${o.id}/qr.svg`,
+      explorer: 'https://solscan.io',
+    };
+  }
+  if (chain === 'base' && config.treasuryEvm) {
+    return {
+      chain: 'base', network: 'Base', coin: 'USDC', address: config.treasuryEvm, token: USDC.base,
+      amount: o.price_micros / 1e6, amountMicros: o.price_micros, explorer: 'https://basescan.org',
+    };
+  }
+  return null;
+};
+
 const publicOrder = (o) => ({
   id: o.id, ref: o.ref, kind: o.kind, chain: o.chain, tokenAddress: o.token_address,
-  symbol: o.symbol, name: o.name, wallet: `${o.wallet_kind}:${o.wallet_address}`,
+  symbol: o.symbol, name: o.name,
+  wallet: o.wallet_kind === 'guest' ? 'guest' : `${o.wallet_kind}:${o.wallet_address}`,
   price: o.price_micros / 1e6, adBudget: o.ad_budget_micros / 1e6,
   status: o.status, details: JSON.parse(o.details || '{}'), paymentChain: o.payment_chain,
   txHash: o.tx_hash, paidAt: o.paid_at, note: o.note, createdAt: o.created_at,
+  pay: o.status === 'awaiting_payment' && !o.tx_hash ? payInfo(o) : null,
 });
+
+// Guest orders have no owner account: the unguessable order link is the capability.
+const canManage = (o, user) => o.wallet_kind === 'guest' || sameWallet(o.wallet_kind, o.wallet_address, user);
 
 const MIME = {
   'image/png': { ext: 'png', check: (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
@@ -31,10 +56,12 @@ export function registerOrders(app) {
   };
 
   app.post('/api/orders', async (req) => {
-    const user = requireUser(req);
+    // No login required: guests get a direct-to-treasury checkout. Logged-in wallets keep an account link.
+    const user = req.user || null;
     const body = req.body || {};
     const kind = body.kind === 'boost' ? 'boost' : body.kind === 'info' ? 'info' : null;
     if (!kind) throw bad(400, 'Unknown order kind.');
+    if (kind === 'boost' && !user) throw bad(401, 'Log in with your wallet to buy a boost.');
     const chain = chainById(body.chain);
     if (!chain) throw bad(400, 'Unsupported chain.');
     const address = String(body.address || '').trim();
@@ -61,9 +88,21 @@ export function registerOrders(app) {
       if (!config.prices.boosts.includes(usd)) throw bad(400, 'Invalid boost size.');
     }
 
-    // random micro-USDC offset makes every payment amount unique
-    const offset = crypto.randomInt(100, 9999);
-    const priceMicros = Math.round(usd * 1_000_000) + offset;
+    const available = [
+      ...(config.treasurySol ? ['solana'] : []),
+      ...(config.treasuryEvm ? ['base'] : []),
+    ];
+    const reqNet = body.network === 'solana' || body.network === 'base' ? body.network : null;
+    const payChain = reqNet && available.includes(reqNet) ? reqNet : available[0] || null;
+
+    // random micro-USDC offset makes every payment amount unique (retry on collision with open orders)
+    let priceMicros = 0;
+    for (let i = 0; i < 20; i++) {
+      const offset = crypto.randomInt(100, 9999);
+      priceMicros = Math.round(usd * 1_000_000) + offset;
+      const clash = await dbGet(`SELECT id FROM orders WHERE price_micros = ? AND status = 'awaiting_payment' LIMIT 1`, priceMicros);
+      if (!clash) break;
+    }
     const adBudget = Math.floor(priceMicros * (100 - config.cutPercent) / 100);
 
     const details = kind === 'info'
@@ -76,11 +115,13 @@ export function registerOrders(app) {
       : { telegram: String(body.telegram || '') };
 
     const id = orderId(), ref = refCode(), ts = now();
+    const walletKind = user ? user.kind : 'guest';
+    const walletAddress = user ? user.address : '';
     await dbRun(`INSERT INTO orders (id, ref, kind, chain, token_address, symbol, name, wallet_kind, wallet_address,
-      price_micros, ad_budget_micros, status, details, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?)`,
+      price_micros, ad_budget_micros, status, details, payment_chain, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?, ?)`,
     id, ref, kind, chain.id, check.pool.base.address || address, check.pool.base.symbol, check.pool.base.name,
-    user.kind, user.address, priceMicros, adBudget, JSON.stringify(details), ts, ts);
+    walletKind, walletAddress, priceMicros, adBudget, JSON.stringify(details), payChain, ts, ts);
 
     return publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', id));
   });
@@ -98,6 +139,33 @@ export function registerOrders(app) {
     return publicOrder(o);
   });
 
+  // Polled by the checkout page: looks for an incoming USDC transfer matching this order.
+  app.post('/api/orders/:id/check', async (req) => {
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
+    if (!o) throw bad(404, 'Order not found.');
+    if (o.status === 'awaiting_payment' && !o.tx_hash) {
+      try { await syncSolanaPayments(); }
+      catch (e) { req.log.warn({ err: e }, 'Solana payment scan failed'); }
+    }
+    return publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', o.id));
+  });
+
+  // Solana Pay QR code for the exact amount due, so mobile wallets can scan and pay.
+  app.get('/api/orders/:id/qr.svg', async (req, reply) => {
+    const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
+    if (!o) throw bad(404, 'Order not found.');
+    if (o.status !== 'awaiting_payment' || o.tx_hash || !config.treasurySol) throw bad(409, 'No payment address for this order.');
+    const chain = o.payment_chain || 'solana';
+    if (chain !== 'solana') throw bad(409, 'QR code is only available for Solana payments.');
+    const amount = (o.price_micros / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    const uri = `solana:${config.treasurySol}?amount=${amount}&spl-token=${USDC.solana}&label=${encodeURIComponent(config.siteName)}`;
+    const svg = await QRCode.toString(uri, { type: 'svg', errorCorrectionLevel: 'M', margin: 1, width: 240 });
+    return reply
+      .header('content-type', 'image/svg+xml; charset=utf-8')
+      .header('cache-control', 'private, max-age=300')
+      .send(svg);
+  });
+
   app.post('/api/orders/:id/pay', async (req) => {
     const user = requireUser(req);
     const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
@@ -111,10 +179,9 @@ export function registerOrders(app) {
   });
 
   app.post('/api/orders/:id/sent', async (req, reply) => {
-    const user = requireUser(req);
     const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o) throw bad(404, 'Order not found.');
-    if (!sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'This order belongs to another wallet.');
+    if (!canManage(o, req.user)) throw bad(403, 'This order belongs to another wallet.');
     if (o.status !== 'awaiting_payment') return publicOrder(o);
     const txHash = String(req.body?.tx || '').trim();
     if (!txHash) throw bad(400, 'Missing transaction ID.');
@@ -130,18 +197,14 @@ export function registerOrders(app) {
       return reply.code(retry ? 409 : 400).send({ error: e.message, retry });
     }
 
-    const ts = now();
-    const nextStatus = config.autoApprove ? 'approved' : 'planning';
-    const note = config.autoApprove && !o.note ? 'Payment confirmed on-chain. Listing approved automatically.' : o.note;
-    await dbRun(`UPDATE orders SET status = ?, tx_hash = ?, tx_from = ?, paid_at = ?, note = ?, updated_at = ? WHERE id = ?`,
-      nextStatus, txHash, verified.from, ts, note, ts, o.id);
-    return { ...publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', o.id)), txHash };
+    const updated = await creditOrder(o, txHash, verified.from, verified.chain);
+    return { ...publicOrder(updated), txHash };
   });
 
   app.post('/api/orders/:id/edit', async (req) => {
-    const user = requireUser(req);
     const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
-    if (!o || !sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'Not your order.');
+    if (!o) throw bad(404, 'Order not found.');
+    if (!canManage(o, req.user)) throw bad(403, 'Not your order.');
     if (o.kind !== 'info' || !PUBLIC_STATUSES.includes(o.status)) throw bad(409, 'This order cannot be edited.');
     const body = req.body || {};
     const next = {
@@ -156,12 +219,11 @@ export function registerOrders(app) {
   });
 
   app.post('/api/orders/:id/images/:kind', { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
-    const user = requireUser(req);
     const kind = req.params.kind;
     if (kind !== 'logo' && kind !== 'banner') throw bad(400, 'Unknown image kind.');
     const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.id);
     if (!o) throw bad(404, 'Order not found.');
-    if (!sameWallet(o.wallet_kind, o.wallet_address, user)) throw bad(403, 'This order belongs to another wallet.');
+    if (!canManage(o, req.user)) throw bad(403, 'This order belongs to another wallet.');
     if (o.kind !== 'info') throw bad(400, 'Images are only for coin info orders.');
     if (o.status === 'rejected' || o.status === 'refunded') throw bad(409, 'This order is closed.');
     const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();

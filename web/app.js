@@ -61,6 +61,26 @@ const ago = (t) => {
   return `${Math.floor(s / 86400)}d`;
 };
 
+const trimAmount = (n) => Number(n).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+
+async function copyText(text, btn, done = 'Copied!') {
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('no clipboard');
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = h('textarea', { value: text, style: { position: 'fixed', top: '-1000px', opacity: '0' }, readonly: true });
+    document.body.append(ta); ta.select();
+    try { document.execCommand('copy'); } catch { /* ignore */ }
+    ta.remove();
+  }
+  if (btn) {
+    const old = btn.dataset.label || btn.textContent;
+    btn.dataset.label = old;
+    btn.textContent = done;
+    setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1600);
+  }
+}
+
 const hue = (s) => {
   let x = 7;
   for (const ch of String(s || '?')) x = (x * 31 + ch.charCodeAt(0)) % 360;
@@ -545,7 +565,11 @@ function listPage() {
   const logoInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
   const bannerInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
   const err = h('p', { class: 'error' });
-  const submit = h('button', { class: 'btn' }, `Continue, $${cfg.infoPrice}`);
+  const submit = h('button', { class: 'btn' }, `Continue — pay $${cfg.infoPrice}`);
+  const nets = cfg.payNetworks || [];
+  const netSel = nets.length > 1
+    ? h('select', { name: 'network' }, nets.map((n) => h('option', { value: n }, n === 'solana' ? 'Solana — USDC' : 'Base — USDC')))
+    : null;
 
   const check = async () => {
     verdict.textContent = ''; if (!addr.value.trim()) return;
@@ -562,10 +586,13 @@ function listPage() {
 
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault(); err.textContent = '';
-    if (!me) return go('/login');
     submit.disabled = true; submit.textContent = 'Creating order…';
     try {
-      const o = await api('/orders', { kind: 'info', chain: chainSel.value, address: addr.value.trim(), description: desc.value, website: site.value.trim(), twitter: tw.value.trim(), telegram: tg.value.trim() });
+      const o = await api('/orders', {
+        kind: 'info', chain: chainSel.value, address: addr.value.trim(),
+        description: desc.value, website: site.value.trim(), twitter: tw.value.trim(), telegram: tg.value.trim(),
+        network: netSel?.value || undefined,
+      });
       try {
         if (logoInput.files[0]) {
           submit.textContent = 'Uploading picture…';
@@ -580,19 +607,20 @@ function listPage() {
         alert(`Order created, but the image upload failed: ${imgErr.message}. You can continue and retry.`);
       }
       go(`/order/${o.id}`);
-    } catch (x) { err.textContent = x.message; submit.disabled = false; submit.textContent = `Continue, $${cfg.infoPrice}`; }
+    } catch (x) { err.textContent = x.message; submit.disabled = false; submit.textContent = `Continue — pay $${cfg.infoPrice}`; }
   } },
   h('label', null, 'Chain', chainSel), h('label', null, 'Coin address (CA)', addr), verdict,
   h('label', null, 'Story', desc), h('label', null, 'Website (optional)', site),
   h('label', null, 'X / Twitter (optional)', tw), h('label', null, 'Telegram (optional)', tg),
   h('label', null, 'Coin picture (optional)', logoInput), h('label', null, 'Banner (optional)', bannerInput),
+  netSel ? h('label', null, 'Pay with', netSel) : null,
   err, h('div', { style: { marginTop: '16px' } }, submit));
 
   app.replaceChildren(h('div', null,
     h('h1', null, 'List your coin, get ads with it'),
-    h('p', { class: 'lead' }, `$${cfg.infoPrice} adds your coin’s story and links, and puts $${ads.toFixed(2)} of it into ads for the right people.`),
+    h('p', { class: 'lead' }, `$${cfg.infoPrice} adds your coin’s story and links, and puts $${ads.toFixed(2)} of it into ads for the right people. Pay in USDC — no wallet login needed.`),
     h('div', { class: 'card' }, form),
-    me ? null : h('p', { class: 'note' }, 'You will be asked to log in with your wallet before the order is created.'),
+    h('p', { class: 'note' }, 'No wallet connection needed. After Continue you get a payment address — send the exact USDC amount from any wallet, exchange or Phantom and the listing is detected automatically.'),
     h('p', { class: 'soft small' }, `We keep ${cfg.cut}% to run the site and reviews. The rest is ad budget. Payments are checked on-chain and listings are approved automatically once the USDC arrives.`)));
 }
 
@@ -601,36 +629,95 @@ const STEPS = [['awaiting_payment', 'Payment'], ['planning', 'Planning'], ['revi
 async function orderPage(id) {
   document.title = `Order — ${cfg.site}`;
   const box = h('div');
-  const load = async () => {
-    let o;
-    try { o = await api(`/orders/${id}`); } catch (e) { return box.replaceChildren(h('p', { class: 'bad' }, e.message)); }
+  let lastKey = '', timer = null;
+
+  const refresh = async (manual = false, hintEl = null) => {
+    const before = lastKey;
+    try {
+      const fresh = await api(`/orders/${id}/check`, {});
+      if (lastKey !== before) return fresh; // a newer update (e.g. manual verify) already won the race
+      if (JSON.stringify(fresh) !== lastKey) paint(fresh);
+      else if (manual && hintEl) hintEl.textContent = 'Not confirmed yet. It can take a few seconds after sending.';
+      return fresh;
+    } catch (e) {
+      if (manual && hintEl) hintEl.textContent = e.message;
+      return null;
+    }
+  };
+
+  const payPanel = (o) => {
+    const pay = o.pay;
+    const exact = trimAmount(pay.amount);
+    const copyBtn = (value) => {
+      const b = h('button', { type: 'button', class: 'btn quiet copy-btn' }, 'Copy');
+      b.addEventListener('click', () => copyText(value, b));
+      return b;
+    };
+
+    const hint = h('p', { class: 'soft small pay-hint' });
+    const checkNow = h('button', { type: 'button', class: 'btn quiet', onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; hint.textContent = 'Checking the blockchain…';
+      await refresh(true, hint);
+      b.disabled = false;
+    } }, 'I sent it — check now');
+
+    const txInput = h('input', { type: 'text', placeholder: pay.chain === 'base' ? '0x…' : 'Solana transaction signature', autocomplete: 'off', spellcheck: false });
+    const txErr = h('p', { class: 'error' });
+    const verifyBtn = h('button', { type: 'submit', class: 'btn quiet' }, 'Verify payment');
+    const manualForm = h('form', { onsubmit: async (e) => {
+      e.preventDefault(); txErr.textContent = '';
+      const tx = txInput.value.trim();
+      if (!tx) { txErr.textContent = 'Paste the transaction signature first.'; return; }
+      verifyBtn.disabled = true; verifyBtn.textContent = 'Checking on-chain…';
+      try {
+        for (let i = 0; i < 20; i++) {
+          try {
+            const updated = await api(`/orders/${id}/sent`, { tx });
+            paint(updated);
+            return;
+          } catch (err) {
+            if (!err.data?.retry) throw err;
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+        }
+        txErr.textContent = 'Payment not confirmed yet. Wait a few seconds and try again.';
+      } catch (err) { txErr.textContent = err.message; }
+      verifyBtn.disabled = false; verifyBtn.textContent = 'Verify payment';
+    } }, h('div', { class: 'pay-manual-row' }, txInput, verifyBtn), txErr);
+
+    return h('div', { class: 'pay-panel' },
+      h('span', { class: 'eyebrow' }, `Pay on ${pay.network} · no wallet connection needed`),
+      h('h2', null, 'Send exactly ', h('span', { class: 'pay-amount' }, `${exact} USDC`)),
+      h('p', { class: 'soft' }, `That is $${o.price.toFixed(2)} plus a few unique decimals that identify your order automatically.`),
+      h('div', { class: `pay-grid${pay.chain === 'solana' ? '' : ' no-qr'}` },
+        pay.chain === 'solana' ? h('div', { class: 'qr-card' },
+          h('img', { src: pay.qr, alt: 'QR code with the payment address and exact amount', width: 220, height: 220 }),
+          h('small', null, 'Scan with Phantom or any Solana Pay wallet')) : null,
+        h('div', { class: 'pay-fields' },
+          h('div', { class: 'pay-field' },
+            h('span', { class: 'pay-label' }, `Exact amount (${pay.coin} on ${pay.network})`),
+            h('div', { class: 'copy-row' }, h('code', { class: 'pay-num' }, `${exact} ${pay.coin}`), copyBtn(exact))),
+          h('div', { class: 'pay-field' },
+            h('span', { class: 'pay-label' }, `${pay.coin} address on ${pay.network}`),
+            h('div', { class: 'copy-row' }, h('code', { class: 'pay-addr' }, pay.address), copyBtn(pay.address))),
+          h('p', { class: 'note' }, `Send USDC on ${pay.network} only, from any wallet or exchange. The exact amount including the extra decimals links the payment to this order — a round $${o.price.toFixed(0)} will not be detected.`))),
+      h('p', { class: 'pay-wait' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Waiting for your payment… this page updates automatically.'),
+      h('div', { class: 'row pay-actions' }, checkNow, hint),
+      h('details', { class: 'pay-manual' },
+        h('summary', null, 'Already sent it? Verify with the transaction signature'),
+        h('p', { class: 'soft small' }, 'Optional. Paste the transaction signature from your wallet if the page has not updated after a minute.'),
+        manualForm));
+  };
+
+  const paint = (o) => {
+    lastKey = JSON.stringify(o);
     const at = STEPS.findIndex(([s]) => s === o.status);
-    const own = me && o.wallet.toLowerCase() === `${me.kind}:${me.address}`.toLowerCase();
-    const err = h('p', { class: 'error' });
     let main;
     if (o.status === 'awaiting_payment') {
       if (!cfg.paymentsEnabled) main = h('p', { class: 'note' }, 'Payments are closed. Nothing was charged.');
       else if (o.txHash) main = h('p', null, 'Payment sent. Waiting for confirmations…');
-      else if (!own) main = h('p', { class: 'note' }, me ? 'This order belongs to another wallet. Log in with the wallet that made it.' : 'Log in with the wallet that made this order to pay for it.');
-      else {
-        const btn = h('button', { class: 'btn', onclick: async () => {
-          err.textContent = ''; btn.disabled = true; btn.textContent = 'Check your wallet…';
-          try {
-            const tx = await wallet.pay(me, id, api);
-            btn.textContent = 'Confirming payment…';
-            for (let i = 0; i < 20; i++) {
-              try { await api(`/orders/${id}/sent`, { tx }); await load(); return; }
-              catch (e) { if (!e.data?.retry) throw e; await new Promise((r) => setTimeout(r, 3000)); }
-            }
-            err.textContent = `Payment sent but not confirmed yet. Transaction: ${tx}`;
-          } catch (e) { err.textContent = e.message; btn.disabled = false; btn.textContent = `Pay $${o.price} with ${wallet.NAMES[me.kind]}`; }
-        } }, `Pay $${o.price} with ${wallet.NAMES[me.kind] || 'wallet'}`);
-        main = h('div', null,
-          h('h2', null, `Pay $${o.price} in USDC`),
-          h('p', { class: 'soft' }, `From ${short(me.address)} on ${me.kind === 'evm' ? 'Base' : 'Solana'}. Your wallet shows a tiny bit more, like ${(o.price + 0.000001).toFixed(6)}, which links the payment to this order.`),
-          btn, err,
-          h('p', { class: 'soft small' }, 'Before signing, check in your wallet that you are sending USDC to the address shown. TDEX never asks you to approve spending.'));
-      }
+      else if (!o.pay) main = h('p', { class: 'note' }, 'Payment details are not available right now. Try again in a minute.');
+      else main = payPanel(o);
     } else if (o.status === 'rejected' || o.status === 'refunded') {
       main = h('p', { class: 'note' }, `${o.status === 'refunded' ? 'This order was refunded.' : 'This order was declined and will be refunded.'} ${o.note || ''}`);
     } else {
@@ -639,18 +726,34 @@ async function orderPage(id) {
           ? 'Payment confirmed. Your listing is live and appears in the Promoted strip.'
           : `Status: ${LABEL[o.status] || o.status}.`),
         o.details?.description ? h('p', null, o.details.description) : null,
-        h('p', { class: 'soft small' }, o.txHash ? `Transaction: ${o.txHash}` : ''));
+        h('p', { class: 'soft small' }, o.txHash ? `Transaction: ${o.txHash}` : ''),
+        h('p', { class: 'soft small' }, 'Bookmark this page: it is your order link.'));
     }
     box.replaceChildren(
-      h('h1', null, `Coin info for ${o.symbol}`),
+      h('h1', null, `${o.kind === 'boost' ? 'Boost' : 'Coin info'} for ${o.symbol}`),
       at >= 0 ? h('ol', { class: 'steps' }, STEPS.map(([s, l], i) => h('li', { class: i < at ? 'done' : i === at ? 'on' : '' }, l))) : null,
       h('div', { class: 'card' }, main),
-      h('div', { class: 'card' }, h('b', null, `$${o.price}`), h('p', { class: 'soft small' }, `Order ID: ${o.ref}`),
+      h('div', { class: 'card' }, h('b', null, `$${o.price.toFixed(2)}`), h('p', { class: 'soft small' }, `Order ID: ${o.ref}`),
         h('p', { class: 'soft small' }, `${Math.round(100 - cfg.cut)}% ads ($${o.adBudget.toFixed(2)}) · ${cfg.cut}% platform`)));
   };
+
   app.replaceChildren(box);
-  await load();
-  setInterval(load, 8000);
+  let initial;
+  try { initial = await api(`/orders/${id}`); } catch (e) { return box.replaceChildren(h('p', { class: 'bad' }, e.message)); }
+  paint(initial);
+  timer = setInterval(async () => {
+    if (!box.isConnected) { clearInterval(timer); return; }
+    if (!lastKey) return;
+    const cur = JSON.parse(lastKey);
+    if (cur.status !== 'awaiting_payment') { clearInterval(timer); return; }
+    try {
+      const before = lastKey;
+      const fresh = await api(`/orders/${id}/check`, {});
+      if (lastKey !== before) return;
+      if (JSON.stringify(fresh) !== lastKey) paint(fresh);
+    } catch { /* keep showing the last known state */ }
+  }, 5000);
+  cleanup = () => clearInterval(timer);
 }
 
 // ---------- account ----------
@@ -680,14 +783,14 @@ function howPage() {
   const ads = cfg.infoPrice * (100 - cfg.cut) / 100;
   app.replaceChildren(h('div', null,
     h('h1', null, 'You list a coin. We advertise it.'),
-    h('p', { class: 'lead' }, `Listing costs $${cfg.infoPrice}. $${ads.toFixed(2)} goes into Telegram ads. We keep ${cfg.cut}% to run the site and reviews.`),
+    h('p', { class: 'lead' }, `Listing costs $${cfg.infoPrice}. Pay in USDC straight to our address — no wallet login or connection needed. $${ads.toFixed(2)} goes into Telegram ads; we keep ${cfg.cut}% to run the site and reviews.`),
     h('div', { class: 'card' }, h('h2', null, 'How to pay'),
       h('ol', null,
         h('li', null, 'Fill in List a coin and press Continue.'),
-        h('li', null, 'Log in with your wallet: Phantom pays with USDC on Solana, MetaMask with USDC on Base.'),
-        h('li', null, 'Press Pay and approve it in your wallet.'),
-        h('li', null, 'Follow the campaign under My coins.'))),
-    h('p', { class: 'note' }, 'Payments are verified on-chain and listings are approved automatically. Ads are not wired to a live Telegram Ads account; that part is manual.')));
+        h('li', null, 'Send the exact USDC amount shown to the address on the order page — from any wallet, Phantom or exchange.'),
+        h('li', null, 'We watch the blockchain and approve the listing automatically once the payment lands.'),
+        h('li', null, 'Bookmark the order page: it is your private link to follow the listing.'))),
+    h('p', { class: 'note' }, 'Only USDC on the network shown is accepted, and the amount must include the extra decimals so it can be matched to your order. Ads are not wired to a live Telegram Ads account; that part is manual.')));
 }
 
 // ---------- admin ----------
@@ -738,11 +841,14 @@ async function adminPage() {
     const rows = orders.map((o) => {
       const d = o.details || {};
       const links = [d.website, d.twitter, d.telegram].filter(Boolean).map((u) => h('a', { href: u, target: '_blank', rel: 'noopener nofollow ugc' }, u)).flatMap((a, i) => [i ? ' · ' : '', a]);
+      const guest = !o.wallet || o.wallet === 'guest';
+      const payer = guest ? 'direct transfer (no login)' : short(o.wallet.split(':').pop());
+      const txUrl = `${o.paymentChain === 'base' ? 'https://basescan.org/tx/' : 'https://solscan.io/tx/'}${o.txHash}`;
       return h('tr', null,
         h('td', null, h('b', null, o.symbol), h('div', { class: 'soft small' }, `${o.kind} · ${o.chain}`), h('div', { class: 'small' }, o.kind === 'info' ? h('a', { href: `/${o.chain}/${encodeURIComponent(o.tokenAddress)}`, target: '_blank' }, short(o.tokenAddress)) : '')),
         h('td', null, h('span', { class: 'pill' }, LABEL[o.status] || o.status), h('div', { class: 'soft small' }, `$${o.price} · ads $${o.adBudget.toFixed(2)}`)),
         h('td', { class: 'small' }, d.description ? h('div', null, d.description) : null, d.logo ? h('a', { href: d.logo, target: '_blank' }, 'logo') : null, d.logo && d.banner ? ' · ' : '', d.banner ? h('a', { href: d.banner, target: '_blank' }, 'banner') : null, links.length ? h('div', null, links) : null, o.note ? h('div', { class: 'soft' }, `Note: ${o.note}`) : null),
-        h('td', { class: 'small' }, o.txHash ? h('a', { href: `https://basescan.org/tx/${o.txHash}`, target: '_blank' }, short(o.txHash)) : '—', h('div', { class: 'soft' }, o.wallet.split(':')[1].slice(0, 10) + '…')),
+        h('td', { class: 'small' }, o.txHash ? h('a', { href: txUrl, target: '_blank', rel: 'noopener noreferrer' }, short(o.txHash)) : '—', h('div', { class: 'soft' }, payer)),
         h('td', null, h('div', { class: 'actions' }, (ADMIN_ACTIONS[o.status] || []).map(([action, label]) =>
           h('button', { class: `btn ${action === 'reject' || action === 'refund' ? 'danger' : 'quiet'}`, onclick: () => act(o.id, action) }, label)))));
     });
