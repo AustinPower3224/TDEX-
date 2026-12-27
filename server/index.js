@@ -8,16 +8,21 @@ import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { syncSolanaPayments } from './payments.js';
-import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards } from './market.js';
-import { dbGet, dbAll, initDb, usingTurso } from './db.js';
+import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards, screener } from './market.js';
+import { safetyFor, safetyBatch } from './safety.js';
+import { solanaPortfolio } from './portfolio.js';
+import {
+  metaForPath, injectHtml, readTemplate, ogDefaultPng, ogPng, badgeSvg, robotsTxt, sitemapXml,
+} from './og.js';
+import { dbGet, dbAll, dbRun, initDb, usingTurso } from './db.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, trustProxy: true });
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, trustProxy: true, routerOptions: { maxParamLength: 4096 } });
 
 await app.register(fastifyCookie);
 app.addContentTypeParser(['image/png', 'image/jpeg', 'image/webp'], { parseAs: 'buffer' }, (req, body, done) => done(null, body));
 await app.register(fastifyRateLimit, {
-  max: 300,
+  max: 600,
   timeWindow: '1 minute',
   allowList: (req) => req.url.startsWith('/api/v1/paid/'),
 });
@@ -79,21 +84,82 @@ app.get('/api/boards/:chain', async (req) => {
   return { chain: req.params.chain, tab, pools: await boards(req.params.chain, tab) };
 });
 
+// New-pairs screener: wider pool of pairs, filters (liquidity, age, mcap, buy ratio, socials, safety) are applied client-side.
+app.get('/api/screener/:chain', async (req) => {
+  const tab = req.query.tab === 'top' ? 'top' : 'new';
+  return { chain: req.params.chain, tab, pools: await screener(req.params.chain, tab) };
+});
+
+// Token safety: RugCheck (Solana) / GoPlus (EVM). Accepts one or many comma-separated addresses.
+app.get('/api/safety/:chain/:addresses', async (req) => {
+  const chain = networkOf(req.params.chain);
+  const list = String(req.params.addresses).split(',').map((s) => s.trim()).filter(Boolean).slice(0, 30);
+  if (!list.length) return { chain: chain.id, results: {} };
+  return { chain: chain.id, results: await safetyBatch(chain.id, list) };
+});
+
 app.get('/api/promoted', async () => {
   const rows = await dbAll(`SELECT * FROM orders WHERE kind = 'info' AND paid_at IS NOT NULL
-    AND status IN ('approved','started','live','done') ORDER BY created_at DESC LIMIT 12`);
-  return rows.map((o) => {
+    AND status IN ('approved','started','live','done') ORDER BY created_at DESC LIMIT 60`);
+  const boosts = await dbAll(`SELECT id, chain, token_address, price_micros FROM orders WHERE kind = 'boost' AND paid_at IS NOT NULL
+    AND status IN ('approved','started','live','done')`);
+  const bmap = new Map();
+  for (const b of boosts) {
+    const k = `${b.chain}:${String(b.token_address).toLowerCase()}`;
+    const cur = bmap.get(k) || { total: 0, ids: [] };
+    cur.total += b.price_micros;
+    cur.ids.push(b.id);
+    bmap.set(k, cur);
+  }
+  const seen = new Set();
+  const items = [];
+  for (const o of rows) {
+    const k = `${o.chain}:${String(o.token_address).toLowerCase()}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
     const d = JSON.parse(o.details || '{}');
-    return {
+    const b = bmap.get(k);
+    items.push({
+      orderId: o.id,
+      orderIds: [o.id, ...(b?.ids || [])],
       chain: o.chain, tokenAddress: o.token_address, symbol: o.symbol, name: o.name,
       logo: d.logo || null, description: d.description || '',
-      pool: null,
-    };
+      boosted: Boolean(b), boostCount: b?.ids.length || 0, boostTotal: (b?.total || 0) / 1e6,
+    });
+  }
+  // boosted coins first (by total boost), then newest listings (Array.sort is stable)
+  items.sort((a, b) => Number(b.boosted) - Number(a.boosted) || b.boostTotal - a.boostTotal);
+  return items.slice(0, 12);
+});
+
+// ---------- ad tracking (impressions + clicks on promoted listings / boosts) ----------
+const trackColumn = { impression: 'impressions', click: 'clicks' };
+for (const [route, col] of Object.entries(trackColumn)) {
+  app.post(`/api/track/${route}`, async (req) => {
+    const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.filter((x) => typeof x === 'string' && x.length >= 8 && x.length <= 64))].slice(0, 24) : [];
+    const ua = String(req.headers['user-agent'] || '');
+    if (/bot|crawler|spider|preview|facebookexternalhit/i.test(ua)) return { ok: true, counted: 0 };
+    let counted = 0;
+    for (const id of ids) {
+      const res = await dbRun(`UPDATE orders SET ${col} = ${col} + 1 WHERE id = ? AND paid_at IS NOT NULL`, id);
+      counted += Number(res?.rowsAffected) || 0;
+    }
+    return { ok: true, counted };
   });
+}
+
+// External click-through link for an order (e.g. from the Telegram post): counts the click, then opens the coin page.
+app.get('/go/:orderId', async (req, reply) => {
+  const o = await dbGet('SELECT * FROM orders WHERE id = ?', req.params.orderId);
+  if (!o) return reply.code(404).send({ error: 'Not found' });
+  if (o.paid_at && !/bot|crawler|spider|facebookexternalhit/i.test(String(req.headers['user-agent'] || ''))) {
+    await dbRun('UPDATE orders SET clicks = clicks + 1 WHERE id = ?', o.id).catch(() => {});
+  }
+  return reply.redirect(`/${o.chain}/${encodeURIComponent(o.token_address)}`, 302);
 });
 
 app.get('/api/stats', async () => {
-  const rows = await dbAll(`SELECT kind, price_micros, ad_budget_micros FROM orders
+  const rows = await dbAll(`SELECT kind, price_micros, ad_budget_micros, impressions, clicks FROM orders
     WHERE paid_at IS NOT NULL AND status NOT IN ('rejected','refunded')`);
   const total = rows.reduce((s, o) => s + o.price_micros, 0) / 1e6;
   const ads = rows.reduce((s, o) => s + o.ad_budget_micros, 0) / 1e6;
@@ -102,11 +168,16 @@ app.get('/api/stats', async () => {
     boosts: rows.filter((o) => o.kind === 'boost').length,
     totalVolume: Math.round(total * 100) / 100,
     adBudget: Math.round(ads * 100) / 100,
+    impressions: rows.reduce((s, o) => s + (Number(o.impressions) || 0), 0),
+    clicks: rows.reduce((s, o) => s + (Number(o.clicks) || 0), 0),
     chains: chains.length,
     infoPrice: config.prices.info,
     cut: config.cutPercent,
   };
 });
+
+// Read-only portfolio: paste a Solana wallet address, no connection or signature.
+app.get('/api/portfolio/solana/:address', async (req) => solanaPortfolio(req.params.address));
 
 app.get('/api/tokens/:chain/:address', async (req) => {
   networkOf(req.params.chain);
@@ -138,7 +209,12 @@ app.get('/api/pool/:chain/:address', async (req) => {
   return {
     pool,
     info,
-    listing: listing ? { details: JSON.parse(listing.details || '{}'), campaign: null, boosts: paidOrders.filter((o) => o.kind === 'boost').length } : null,
+    listing: listing ? {
+      details: JSON.parse(listing.details || '{}'),
+      campaign: null,
+      boosts: paidOrders.filter((o) => o.kind === 'boost').length,
+      boostTotal: paidOrders.filter((o) => o.kind === 'boost').reduce((s, o) => s + o.price_micros / 1e6, 0),
+    } : null,
   };
 });
 
@@ -175,12 +251,69 @@ app.get('/uploads/:name', async (req, reply) => {
     .send(Buffer.from(row.bytes));
 });
 
+// ---------- SEO / social previews / embeddable badge ----------
+app.get('/robots.txt', async (req, reply) => reply.type('text/plain; charset=utf-8').header('cache-control', 'public, max-age=3600').send(robotsTxt()));
+app.get('/sitemap.xml', async (req, reply) => reply.type('application/xml; charset=utf-8').header('cache-control', 'public, max-age=1800').send(await sitemapXml()));
+
+app.get('/og/default.png', async (req, reply) => reply
+  .header('content-type', 'image/png')
+  .header('cache-control', 'public, max-age=3600')
+  .send(await ogDefaultPng()));
+
+app.get('/og/:chain/:file', async (req, reply) => {
+  if (!/\.png$/i.test(req.params.file)) return reply.code(404).send({ error: 'Not found' });
+  const address = req.params.file.replace(/\.png$/i, '');
+  const png = await ogPng(req.params.chain, address);
+  return reply
+    .header('content-type', 'image/png')
+    .header('cache-control', 'public, max-age=600, stale-while-revalidate=3600')
+    .send(png);
+});
+
+app.get('/badge/:chain/:file', async (req, reply) => {
+  if (!/\.svg$/i.test(req.params.file)) return reply.code(404).send({ error: 'Not found' });
+  const chain = networkOf(req.params.chain);
+  const address = req.params.file.replace(/\.svg$/i, '');
+  let pool = null, paid = false;
+  try { pool = await poolByAddress(chain.id, address) || await poolForToken(chain.id, address); } catch { /* generic badge */ }
+  if (pool) {
+    try {
+      const row = await dbGet(`SELECT id FROM orders WHERE kind = 'info' AND chain = ? AND lower(token_address) = lower(?)
+        AND paid_at IS NOT NULL AND status IN ('approved','started','live','done') LIMIT 1`, chain.id, pool.base.address);
+      paid = Boolean(row);
+    } catch { /* generic badge */ }
+  }
+  return reply
+    .header('content-type', 'image/svg+xml; charset=utf-8')
+    .header('cache-control', 'public, max-age=600')
+    .send(badgeSvg(pool?.base?.symbol || 'COIN', paid));
+});
+
 // ---------- web ----------
 await initDb();
-await app.register(fastifyStatic, { root: path.join(root, 'web'), prefix: '/' });
+await app.register(fastifyStatic, { root: path.join(root, 'web'), prefix: '/', index: false });
+
+const sendPage = async (req, reply) => {
+  const meta = await metaForPath(req.url);
+  return reply
+    .header('content-type', 'text/html; charset=utf-8')
+    .header('cache-control', 'no-cache')
+    .send(injectHtml(readTemplate(), meta));
+};
+app.get('/', sendPage);
+app.get('/index.html', (req, reply) => reply.redirect('/', 301));
+app.get('/portfolio', sendPage);
+app.get('/explore', sendPage);
+app.get('/list', sendPage);
+app.get('/stats', sendPage);
+app.get('/how', sendPage);
+
 app.setNotFoundHandler((req, reply) => {
-  if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
-  return reply.header('cache-control', 'no-cache').sendFile('index.html');
+  const pathname = req.url.split('?')[0];
+  if (pathname.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
+  // missing static files (app.js, styles.css, images...) should be a real 404, not the HTML app
+  if (/\.[a-z0-9]{1,8}$/i.test(pathname)) return reply.code(404).type('text/plain').send('Not found');
+  return sendPage(req, reply);
 });
 
 if (process.env.NODE_ENV !== 'test') {

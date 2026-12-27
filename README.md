@@ -7,17 +7,26 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 ## Features
 
 - **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side, stale-while-limited).
-- **DexScreener-style home** — tabs for Trending, New pairs, Gainers and Losers per chain, plus an "All pairs" table on each coin page and 15-second live refresh.
-- **Promoted strip** — approved paid listings appear in a separate promoted strip on the home page.
+- **DexScreener-style home** — tabs for Trending, New pairs, Gainers and Losers per chain, plus an "All pairs" table on each coin page and 8–15-second live refresh.
+- **Explore screener** (`/explore`) — a wider pool of new pairs and top-volume pairs with filters for age, liquidity, market cap, 24h volume, buys/sells ratio, socials, low-risk only and your watchlist, plus sorting.
+- **Promoted strip + real boost tracking** — approved paid listings and boosts appear in a Promoted strip on the home page (boosted coins first, aggregated by total boost). Impressions and clicks are counted server-side per order, with CTR shown on the order page and admin table.
+- **Watchlist & recent coins** — star any coin on the boards or its page; stored locally in the browser (no account). The search box remembers recently opened coins.
+- **Token safety** — RugCheck (Solana) and GoPlus (EVM) risk reports normalised into a Low / Caution / High risk badge with flags (mint/freeze authority, holder concentration, liquidity locked, honeypot, taxes, owner privileges…). Shown on boards, the screener and coin pages; cached 10 min in memory and persisted stale-safe for 24 h.
+- **Live trades feed** — last 30 swaps on the coin page with side, base amount, price, USD value and wallet, refreshed every 8 s.
+- **Buy links, share buttons, copy CA** — Jupiter/Raydium (Solana), Uniswap/Aerodrome (Base), PancakeSwap (BNB), Trader Joe (Avalanche), Uniswap (Ethereum/Arbitrum/Polygon) plus X/Telegram share and copy-address/link buttons.
 - **Wallet-less checkout** — no login or wallet connection to pay. Creating a listing returns a Solana (or Base) USDC address plus the exact amount due (e.g. `45.004213` USDC) and a QR code; the buyer sends from any wallet or exchange.
 - **Paid listings** — $45 adds a coin's story and links. 15% platform fee, 85% ad budget.
 - **Automatic on-chain detection** — the server watches the treasury USDC account and matches incoming transfers by exact amount, or verifies a pasted transaction signature. A transaction pays at most one order, and orders are credited only after the transfer is confirmed on-chain.
 - **Optional wallet login** — MetaMask (EVM) and Phantom (Solana) can still log in to keep an account's orders together. Sign a nonce, get a session cookie. Never asks for keys. Guest orders are accessed through their private order link.
-- **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor).
+- **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor). Boosts can be bought from the coin page or the order page, as a guest, and each boost is tracked separately.
 - **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and stored in the database and served from `/uploads/`.
-- **Instant approval** — once the USDC payment is verified on-chain the order is approved automatically (`AUTO_APPROVE=true` by default) and the listing appears in the Promoted strip. Set `AUTO_APPROVE=false` to keep the manual review step.
+- **Instant approval** — once the USDC payment is verified on-chain the order is approved automatically (`AUTO_APPROVE=true` by default) and the listing appears in the Promoted strip. Set `AUTO_APPROVE=false` to keep the manual review step. If the server is not configured for auto-approve, or a payment is weird, the manual review flow still exists.
+- **Telegram auto-post** — once a listing or boost is paid, the bot posts it to your channel/group with links and a tracked `/go/:orderId` button (set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`).
+- **Dynamic SEO / social previews** — every coin page is server-rendered with its own title, description, canonical URL, Open Graph and Twitter tags, JSON-LD, and a generated 1200×630 PNG (`/og/:chain/:address.png`). `robots.txt` + `sitemap.xml` list paid coins.
+- **Embeddable badge** — `/badge/:chain/:address.svg` renders a "Paid listing on TDEX" badge; coin pages include a copy-paste snippet.
+- **Read-only portfolio** (`/portfolio`) — paste any Solana wallet address to see SOL + SPL/Token-2022 balances valued with DexScreener prices. No connection, no signature.
 - **Admin review** — a `/admin` page plus API: approve, reject, refund, mark ads live/finished with an `x-admin-key` header.
-- **Public API** — `GET /api/v1/paid/:chain/:addresses` returns paid status and boosts, rate-limited and cache-friendly.
+- **Public API** — `GET /api/v1/paid/:chain/:addresses` returns paid status and boosts, rate-limited and cache-friendly, next to the open JSON endpoints below.
 
 ## Stack
 
@@ -25,6 +34,7 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - Fastify 5: `@fastify/static`, `@fastify/cookie`, `@fastify/rate-limit`
 - libSQL via `@libsql/client` (Turso in production, local SQLite file in dev)
 - `viem` for Base, `@solana/web3.js` + `@solana/spl-token` for Solana
+- `qrcode` (Solana Pay payment QR), `@resvg/resvg-js` (PNG Open Graph images from SVG with the bundled Space Grotesk font)
 - Vanilla HTML/CSS/JS frontend served statically
 
 ## Quick start
@@ -57,6 +67,8 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `DATA_DIR` | Where the local `tdex.db` lives when Turso is not configured (default `./data`) |
 | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Turso database URL and token (required on ephemeral hosts like Render free) |
 | `INFO_PRICE` / `BOOSTS` / `CUT_PERCENT` | Pricing: default $45 listing, 22.5/45/90/225/450 boosts, 15% platform cut |
+| `PUBLIC_URL` | Public origin used in canonical/OG tags, badge, Telegram posts and the sitemap (defaults to `RENDER_EXTERNAL_URL`, then `https://tdex.onrender.com`) |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Bot token and target chat/channel id (e.g. `-1001234567890` or `@channelname`) for auto-posting paid listings and boosts. Leave empty to disable |
 
 Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`) and can be overridden with env vars `INFO_PRICE`, `BOOSTS`, `CUT_PERCENT`. Defaults: listing $45, boosts 22.5/45/90/225/450, cut 15% — priced 10% under the $50 / $25–$500 competitor.
 
@@ -67,16 +79,25 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | GET | `/api/config` | — | Site config: chains, prices, fee, payment status |
 | GET | `/api/search?q=` | — | Search pools (GeckoTerminal) |
 | GET | `/api/pool/:chain/:address` | — | Pool data, token info, paid listing |
-| GET | `/api/trades/:chain/:address` | — | Last trades for a pool |
+| GET | `/api/screener/:chain?tab=new\|top` | — | Screener pairs (up to 48, new + top volume) with `socials`, `buys`, `sells` |
+| GET | `/api/trades/:chain/:address` | — | Last 30 trades for a pool (kind, base amount, price, USD, wallet) |
 | GET | `/api/boards/:chain?tab=` | — | Trending / new / gainers / losers pools for the home page |
 | GET | `/api/tokens/:chain/:address` | — | All pools for a token, token info, paid listing |
-| GET | `/api/promoted` | — | Approved paid listings for the promoted strip |
+| GET | `/api/safety/:chain/:addresses` | — | Risk summary (`low`/`medium`/`high`/`unknown`, score, flags, source) for up to 30 comma-separated addresses — RugCheck on Solana, GoPlus on EVM |
+| GET | `/api/portfolio/solana/:address` | — | Read-only Solana portfolio: SOL + token balances with DexScreener prices |
+| GET | `/api/promoted` | — | Paid listings for the Promoted strip, boosts aggregated (`orderIds`, `boosted`, `boostCount`, `boostTotal`), boosted first |
+| GET | `/api/stats` | — | Paid listings, boosts, USDC volume, ad budget, impressions and clicks |
+| POST | `/api/track/impression` / `/api/track/click` | — | `{ ids: [...] }` increments tracking on paid orders (bots ignored) |
+| GET | `/go/:orderId` | — | Counts a click on the order, then 302 to the coin page (used in Telegram posts) |
 | GET | `/api/check?chain=&address=` | — | Validate a coin address before listing |
+| GET | `/og/default.png`, `/og/:chain/:address.png` | — | Generated 1200×630 social preview image for the site or a coin |
+| GET | `/badge/:chain/:address.svg` | — | Embeddable "Paid listing on TDEX" badge |
+| GET | `/robots.txt`, `/sitemap.xml` | — | Crawler rules and sitemap (static pages + paid coins) |
 | POST | `/api/login/start` | — | `{ kind, address }` → `{ nonce, message }` |
 | POST | `/api/login` | — | `{ nonce, signature }` → session cookie |
 | POST | `/api/logout` | cookie | Clear session |
 | GET | `/api/me` | cookie | Current wallet |
-| POST | `/api/orders` | — | Create an `info` order (guest or logged in) or a `boost` order (cookie) |
+| POST | `/api/orders` | — | Create an `info` order, or a `boost` order for a coin with a paid listing (guest or logged in) |
 | GET | `/api/orders/:id` | — | Public view of an order, including the payment address, exact amount and QR link while unpaid |
 | POST | `/api/orders/:id/check` | — | Poll for payment: scans the treasury USDC account, credits the order if found |
 | GET | `/api/orders/:id/qr.svg` | — | Solana Pay QR code (address + exact amount) for an unpaid order |
@@ -121,16 +142,21 @@ Actions: `approve` (planning/review → approved), `start` (approved → live), 
 
 ```
 server/
-  index.js      Fastify app, routes, CSP, static serving
+  index.js      Fastify app, routes, CSP, SEO/OG injection, tracking, static serving
   config.js     env + chains + USDC addresses + prices
-  db.js         libSQL client + schema (nonces, sessions, orders, uploads)
+  db.js         libSQL client + schema (nonces, sessions, orders, uploads, market_cache) + column migrations
   auth.js       nonce login (EVM + Solana), sessions
-  market.js     GeckoTerminal proxy with in-memory cache
-  payments.js   build + verify USDC payments
+  market.js     GeckoTerminal / DexScreener proxy with cache, trades, screener
+  safety.js     RugCheck + GoPlus token risk scoring with memory/DB cache
+  portfolio.js  read-only Solana wallet balances + DexScreener valuations
+  og.js         per-route meta tags, OG PNG renderer (Resvg), SVG badge, robots.txt, sitemap
+  telegram.js   optional bot auto-post for paid listings and boosts
+  payments.js   build + verify USDC payments, background Solana watcher
   orders.js     orders, admin actions, public API
+  assets/       SpaceGrotesk.ttf (font for OG images)
 web/
-  index.html
-  app.js        tiny router + pages
+  index.html    app shell with <!--SEO--><!--/SEO--> marker for server-injected meta
+  app.js        tiny router + pages (home, explore screener, coin, portfolio, list, order, stats…)
   wallet.js     MetaMask / Phantom glue
   styles.css
 ```
@@ -184,12 +210,28 @@ Put Caddy/nginx in front for TLS; the app already sets CSP and `trustProxy`.
 
 See the Configuration table above. For production also set `DATA_DIR=/data`; the `.env.example` file lists every variable.
 
+## Optional integrations
+
+### Telegram channel auto-post
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
+2. Create a channel (or use a group), add the bot as an admin, and get the chat id (e.g. `-1001234567890` for a channel, or `@yourchannel` if public).
+3. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` on the host (Render → Environment). For local dev put them in `.env`.
+
+Every paid listing or boost is then posted once, when the payment is credited, with a link to the coin page and a tracked `/go/:orderId` button. Leave either variable empty to disable (the site works the same, it just does not post).
+
+### Safety data sources
+
+- Solana: [RugCheck](https://rugcheck.xyz) public report API (no key). Scores are computed from mint/freeze authority, RugCheck risk flags, top-10 holder concentration and liquidity locked %.
+- Ethereum, Base, BNB Chain, Arbitrum, Polygon, Avalanche: [GoPlus](https://gopluslabs.io) token security API (no key) — honeypot, taxes, mintable, owner privileges, open source, proxy, holder count.
+- Results are cached in memory for 10 minutes, persisted in `market_cache` and served stale (up to 24 h) if the upstream API is down. Badges are informational, not financial advice.
+
 ## What is intentionally not included
 
-- **Telegram Ads integration.** Orders are approved and marked live manually. Hook `ads.telegram.org` (or a sponsored redirect) in `server/orders.js` when you have an approved ads account.
+- **Telegram Ads API integration.** Paid listings and boosts are promoted on TDEX itself, posted to your Telegram channel, and tracked with impressions/clicks; buying real Telegram Ads inventory is not automated.
 - **AI campaign planner & reviewer.** The order payload is ready for it; call your LLM before `review`.
 - **Automated refunds.** Refund status is a bookkeeping state; payouts are manual.
-- **Token images/banner uploads.** Add an upload route and storage if you want the full listing experience.
+- **Trading or custody.** TDEX never holds funds or connects to your wallet for portfolio lookups; buy links open third-party DEX aggregators and charts embed DexScreener.
 
 ## License
 

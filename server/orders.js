@@ -37,6 +37,7 @@ const publicOrder = (o) => ({
   price: o.price_micros / 1e6, adBudget: o.ad_budget_micros / 1e6,
   status: o.status, details: JSON.parse(o.details || '{}'), paymentChain: o.payment_chain,
   txHash: o.tx_hash, paidAt: o.paid_at, note: o.note, createdAt: o.created_at,
+  impressions: Number(o.impressions) || 0, clicks: Number(o.clicks) || 0,
   pay: o.status === 'awaiting_payment' && !o.tx_hash ? payInfo(o) : null,
 });
 
@@ -61,7 +62,6 @@ export function registerOrders(app) {
     const body = req.body || {};
     const kind = body.kind === 'boost' ? 'boost' : body.kind === 'info' ? 'info' : null;
     if (!kind) throw bad(400, 'Unknown order kind.');
-    if (kind === 'boost' && !user) throw bad(401, 'Log in with your wallet to buy a boost.');
     const chain = chainById(body.chain);
     if (!chain) throw bad(400, 'Unsupported chain.');
     const address = String(body.address || '').trim();
@@ -73,12 +73,12 @@ export function registerOrders(app) {
       throw bad(400, 'Telegram link must start with https://t.me/.');
     }
 
-    // boosts only for coins that already have a paid listing by this wallet
+    // boosts are available for any coin that already has a paid listing (from any wallet or guest order)
     if (kind === 'boost') {
-      const listed = await dbGet(`SELECT id FROM orders WHERE kind = 'info' AND wallet_kind = ? AND wallet_address = ?
-        AND chain = ? AND lower(token_address) = lower(?) AND status NOT IN ('awaiting_payment','rejected','refunded') LIMIT 1`,
-      user.kind, user.address, chain.id, address);
-      if (!listed) throw bad(400, 'Boosts are for coins that already paid for a listing.');
+      const listed = await dbGet(`SELECT id FROM orders WHERE kind = 'info' AND chain = ? AND lower(token_address) = lower(?)
+        AND paid_at IS NOT NULL AND status IN ('approved','started','live','done') LIMIT 1`,
+      chain.id, check.pool.base.address);
+      if (!listed) throw bad(400, 'Boosts are available for coins that already have a paid listing.');
     }
 
     let usd;

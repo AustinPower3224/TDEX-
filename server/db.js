@@ -75,6 +75,8 @@ const SCHEMA = [
     tx_from TEXT,
     paid_at INTEGER,
     note TEXT,
+    impressions INTEGER NOT NULL DEFAULT 0,
+    clicks INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -93,6 +95,15 @@ const SCHEMA = [
   )`,
 ];
 
+// Columns added after the first release; safe to run on every boot (errors ignored when they already exist).
+const MIGRATIONS = [
+  `ALTER TABLE orders ADD COLUMN impressions INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN clicks INTEGER NOT NULL DEFAULT 0`,
+];
+
 export async function initDb() {
   for (const sql of SCHEMA) await db.execute(sql);
+  for (const sql of MIGRATIONS) {
+    try { await db.execute(sql); } catch { /* column already exists */ }
+  }
 }

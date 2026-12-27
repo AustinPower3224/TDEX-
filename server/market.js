@@ -277,20 +277,93 @@ export async function searchPools(q) {
 export async function trades(chainId, poolAddress) {
   const chain = networkOf(chainId);
   const key = `trades:${chainId}:${poolAddress.toLowerCase()}`;
-  return cached(key, 15_000, async () => {
+  return cached(key, 20_000, async () => {
     const json = await gecko(`/networks/${chain.gecko}/pools/${encodeURIComponent(poolAddress)}/trades?trade_volume_in_usd_greater_than=0`);
-    return (json?.data || []).slice(0, 40).map((t) => {
+    return (json?.data || []).slice(0, 30).map((t) => {
       const a = t.attributes || {};
+      const kind = String(a.kind || '').toLowerCase() === 'buy' ? 'buy' : 'sell';
+      const usd = num(a.volume_in_usd);
+      // base-token amount: on a buy the base token is the destination, on a sell it is the source
+      const amount = num(kind === 'buy' ? a.to_token_amount : a.from_token_amount) ?? num(a.from_token_amount ?? a.to_token_amount);
+      const price = usd !== null && amount ? usd / amount : num(kind === 'buy' ? a.price_to_in_usd : a.price_from_in_usd);
       return {
         at: a.block_timestamp,
-        kind: a.kind,
-        usd: num(a.volume_in_usd),
-        amount: num(a.from_token_amount ?? a.to_token_amount),
-        price: num(a.price_to_in_usd ?? a.price_from_in_usd),
+        kind,
+        usd,
+        amount,
+        price,
         tx: a.tx_hash,
         wallet: a.tx_from_address,
       };
     });
+  });
+}
+
+/** has-socials flags for a list of token addresses, using DexScreener's batched pairs response. */
+async function socialsFor(chain, addresses) {
+  const out = {};
+  const list = [...new Set(addresses.map((a) => String(a || '').toLowerCase()).filter(Boolean))];
+  for (let i = 0; i < list.length; i += 25) {
+    const batch = list.slice(i, i + 25);
+    try {
+      const json = await dex(`/latest/dex/tokens/${batch.map(encodeURIComponent).join(',')}`);
+      for (const pair of json?.pairs || []) {
+        if (pair.chainId !== chain.id) continue;
+        const base = pair.baseToken?.address?.toLowerCase();
+        if (!base) continue;
+        out[base] = Boolean(out[base] || pair.info?.socials?.length || pair.info?.websites?.length);
+      }
+    } catch { /* enrichment is optional */ }
+  }
+  return out;
+}
+
+/** New-pairs screener: a wider pool of pairs (new + top volume) with extra fields for client-side filters. */
+export async function screener(chainId, tab = 'new') {
+  const chain = networkOf(chainId);
+  const mode = tab === 'top' ? 'top' : 'new';
+  const key = `screener:${chainId}:${mode}`;
+  return cached(key, 60_000, async () => {
+    let pools = [];
+    try {
+      if (mode === 'new') {
+        const [fresh, top] = await Promise.allSettled([
+          gecko(`/networks/${chain.gecko}/new_pools?page=1`),
+          gecko(`/networks/${chain.gecko}/pools?sort=h24_volume_usd_desc&page=1`),
+        ]);
+        const a = fresh.status === 'fulfilled' ? (fresh.value?.data || []).map(poolSummary) : [];
+        const b = top.status === 'fulfilled' ? (top.value?.data || []).map(poolSummary) : [];
+        if (fresh.status === 'rejected' && top.status === 'rejected') throw fresh.reason;
+        pools = [...a, ...b];
+      } else {
+        const pages = await Promise.allSettled([
+          gecko(`/networks/${chain.gecko}/pools?sort=h24_volume_usd_desc&page=1`),
+          gecko(`/networks/${chain.gecko}/pools?sort=h24_volume_usd_desc&page=2`),
+          gecko(`/networks/${chain.gecko}/new_pools?page=1`),
+        ]);
+        if (pages.every((p) => p.status === 'rejected')) throw pages[0].reason;
+        pools = pages.flatMap((p) => (p.status === 'fulfilled' ? (p.value?.data || []).map(poolSummary) : []));
+      }
+    } catch (e) {
+      try {
+        pools = await dexBoard(chain, mode === 'new' ? 'new' : 'trending');
+      } catch { throw e; }
+    }
+    const seen = new Set();
+    pools = pools.filter((p) => {
+      const k = String(p.address || '').toLowerCase();
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, 48);
+    if (!pools.length) throw new Error('No pairs on this chain right now.');
+    const socials = await socialsFor(chain, pools.map((p) => p.base.address));
+    return pools.map((p) => ({
+      ...p,
+      socials: Boolean(socials[String(p.base.address).toLowerCase()]),
+      buys: p.txns?.h24?.buys ?? 0,
+      sells: p.txns?.h24?.sells ?? 0,
+    }));
   });
 }
 
