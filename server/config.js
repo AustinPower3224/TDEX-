@@ -25,6 +25,8 @@ export const config = {
     boosts: env('BOOSTS', '22.5,45,90,225,450').split(',').map(Number).filter((n) => n > 0),
   },
   cutPercent: Number(env('CUT_PERCENT', 15)),
+  // Listings are permanent once paid. Boosts only stay in the Promoted strip for this many days.
+  boostDays: Math.max(1, Number(env('BOOST_DAYS', 7)) || 7),
 };
 
 export const USDC = {

@@ -161,8 +161,10 @@ export async function creditOrder(order, txHash, from, chain) {
   const ts = now();
   const nextStatus = config.autoApprove ? 'approved' : 'planning';
   const note = config.autoApprove && !order.note ? 'Payment confirmed on-chain. Listing approved automatically.' : order.note;
-  const res = await dbRun(`UPDATE orders SET status = ?, payment_chain = ?, tx_hash = ?, tx_from = ?, paid_at = ?, note = ?, updated_at = ?
-    WHERE id = ? AND status = 'awaiting_payment'`, nextStatus, chain, txHash, from, ts, note, ts, order.id);
+  const boostExpires = order.kind === 'boost' ? ts + config.boostDays * 24 * 60 * 60 * 1000 : null;
+  // Listings never expire (like DexScreener). Only boosts get an expires_at and leave the Promoted strip when it passes.
+  const res = await dbRun(`UPDATE orders SET status = ?, payment_chain = ?, tx_hash = ?, tx_from = ?, paid_at = ?, expires_at = ?, note = ?, updated_at = ?
+    WHERE id = ? AND status = 'awaiting_payment'`, nextStatus, chain, txHash, from, ts, boostExpires, note, ts, order.id);
   const updated = await dbGet('SELECT * FROM orders WHERE id = ?', order.id);
   // Post the new paid listing / boost to the Telegram channel (fire and forget; never blocks crediting).
   if (res?.rowsAffected && updated && updated.status !== 'awaiting_payment') {

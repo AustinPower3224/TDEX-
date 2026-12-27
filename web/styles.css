@@ -857,6 +857,22 @@ td.act-cell .trade-btn { min-width: 82px; }
 .portfolio-form { display: flex; gap: 10px; flex-wrap: wrap; }
 .portfolio-form input { flex: 1 1 320px; min-width: 0; }
 
+/* ---------- community takeover / edit requests ---------- */
+.community-head { gap: 8px 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.community-head h2 { margin: 0; }
+.community-head .btn { margin-left: auto; }
+.community-state { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.community-copy { margin: 0 0 10px; }
+.pill.community-pill { background: rgba(154, 123, 255, 0.14); color: #cdbcff; border: 1px solid rgba(154, 123, 255, 0.4); }
+.community-form-box { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.community-form { display: grid; gap: 2px; }
+.community-form label { margin-top: 10px; }
+.community-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.community-form .error, .community-form .note { margin: 8px 0 0; }
+.community-form input[type="file"] { padding: 8px; font-size: 12.5px; }
+.req-desc { max-width: 340px; white-space: pre-wrap; }
+.admin-sub { margin: 32px 0 6px; }
+
 /* ---------- admin ---------- */
 .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 18px; background: var(--card); }
 .admin-table td, .admin-table th { vertical-align: top; }
@@ -902,6 +918,7 @@ footer {
   .pay-grid { grid-template-columns: 1fr; }
   .coin-actions { width: 100%; }
   .filter { flex: 1 1 140px; }
+  .community-grid { grid-template-columns: 1fr; }
   .filters { padding: 10px; }
   .qr-card { justify-self: start; }
   .qr-card img { width: 170px; height: 170px; }

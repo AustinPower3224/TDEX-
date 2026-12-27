@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
+import { registerCommunity } from './community.js';
 import { syncSolanaPayments } from './payments.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards, screener } from './market.js';
 import { safetyFor, safetyBatch } from './safety.js';
@@ -70,6 +71,7 @@ app.get('/api/config', async () => ({
     solana: Boolean(config.treasurySol),
   },
   autoApprove: config.autoApprove,
+  boostDays: config.boostDays,
 }));
 
 // ---------- market ----------
@@ -101,8 +103,10 @@ app.get('/api/safety/:chain/:addresses', async (req) => {
 app.get('/api/promoted', async () => {
   const rows = await dbAll(`SELECT * FROM orders WHERE kind = 'info' AND paid_at IS NOT NULL
     AND status IN ('approved','started','live','done') ORDER BY created_at DESC LIMIT 60`);
+  // Listings are permanent (like DexScreener): once paid they never leave. Boosts only count while their expires_at is in the future.
+  const nowMs = Date.now();
   const boosts = await dbAll(`SELECT id, chain, token_address, price_micros FROM orders WHERE kind = 'boost' AND paid_at IS NOT NULL
-    AND status IN ('approved','started','live','done')`);
+    AND status IN ('approved','started','live','done') AND (expires_at IS NULL OR expires_at > ?)`, nowMs);
   const bmap = new Map();
   for (const b of boosts) {
     const k = `${b.chain}:${String(b.token_address).toLowerCase()}`;
@@ -190,9 +194,11 @@ app.get('/api/tokens/:chain/:address', async (req) => {
     AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`,
   req.params.chain, req.params.address);
   const listing = paidOrders.find((o) => o.kind === 'info');
+  const ts = Date.now();
+  const activeBoosts = paidOrders.filter((o) => o.kind === 'boost' && (!o.expires_at || o.expires_at > ts));
   return {
     pools, info,
-    listing: listing ? { details: JSON.parse(listing.details || '{}'), boosts: paidOrders.filter((o) => o.kind === 'boost').length } : null,
+    listing: listing ? { details: JSON.parse(listing.details || '{}'), boosts: activeBoosts.length } : null,
   };
 });
 
@@ -206,14 +212,16 @@ app.get('/api/pool/:chain/:address', async (req) => {
     AND paid_at IS NOT NULL AND status NOT IN ('rejected','refunded','awaiting_payment') ORDER BY created_at DESC`,
   req.params.chain, pool.base.address);
   const listing = paidOrders.find((o) => o.kind === 'info');
+  const ts = Date.now();
+  const activeBoosts = paidOrders.filter((o) => o.kind === 'boost' && (!o.expires_at || o.expires_at > ts));
   return {
     pool,
     info,
     listing: listing ? {
       details: JSON.parse(listing.details || '{}'),
       campaign: null,
-      boosts: paidOrders.filter((o) => o.kind === 'boost').length,
-      boostTotal: paidOrders.filter((o) => o.kind === 'boost').reduce((s, o) => s + o.price_micros / 1e6, 0),
+      boosts: activeBoosts.length,
+      boostTotal: activeBoosts.reduce((s, o) => s + o.price_micros / 1e6, 0),
     } : null,
   };
 });
@@ -238,6 +246,7 @@ app.get('/api/check', async (req) => {
 // ---------- auth / orders / admin / public api ----------
 registerAuth(app);
 registerOrders(app);
+registerCommunity(app);
 registerAdmin(app);
 registerPublicApi(app);
 

@@ -77,11 +77,27 @@ const SCHEMA = [
     note TEXT,
     impressions INTEGER NOT NULL DEFAULT 0,
     clicks INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_orders_wallet ON orders(wallet_kind, wallet_address)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_token ON orders(chain, token_address)`,
+  `CREATE TABLE IF NOT EXISTS community_requests (
+    id TEXT PRIMARY KEY,
+    chain TEXT NOT NULL,
+    token_address TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'takeover',
+    status TEXT NOT NULL DEFAULT 'pending',
+    details TEXT NOT NULL DEFAULT '{}',
+    note TEXT,
+    ip_hash TEXT,
+    created_at INTEGER NOT NULL,
+    reviewed_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_community_token ON community_requests(chain, token_address)`,
   `CREATE TABLE IF NOT EXISTS uploads (
     name TEXT PRIMARY KEY,
     content_type TEXT NOT NULL,
@@ -96,9 +112,13 @@ const SCHEMA = [
 ];
 
 // Columns added after the first release; safe to run on every boot (errors ignored when they already exist).
+const BOOST_MS = (Number(config.boostDays) || 7) * 24 * 60 * 60 * 1000;
 const MIGRATIONS = [
   `ALTER TABLE orders ADD COLUMN impressions INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE orders ADD COLUMN clicks INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN expires_at INTEGER`,
+  // boosts paid before expiry existed: they run for BOOST_DAYS from the payment date, then leave the Promoted strip
+  `UPDATE orders SET expires_at = paid_at + ${BOOST_MS} WHERE kind = 'boost' AND paid_at IS NOT NULL AND expires_at IS NULL`,
 ];
 
 export async function initDb() {

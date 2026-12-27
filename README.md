@@ -9,16 +9,17 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side, stale-while-limited).
 - **DexScreener-style home** — tabs for Trending, New pairs, Gainers and Losers per chain, plus an "All pairs" table on each coin page and 8–15-second live refresh.
 - **Explore screener** (`/explore`) — a wider pool of new pairs and top-volume pairs with filters for age, liquidity, market cap, 24h volume, buys/sells ratio, socials, low-risk only and your watchlist, plus sorting.
-- **Promoted strip + real boost tracking** — approved paid listings and boosts appear in a Promoted strip on the home page (boosted coins first, aggregated by total boost). Impressions and clicks are counted server-side per order, with CTR shown on the order page and admin table.
+- **Promoted strip + real boost tracking** — approved paid listings appear permanently; boosts stay in the Promoted strip for `BOOST_DAYS` (default 7) days and then drop out (boosted coins first, aggregated by active boost total). Impressions and clicks are counted server-side per order, with CTR shown on the order page and admin table.
+- **Community takeovers & edits** — a paid listing is never removed. If a coin's original team/community is gone, anyone can open the coin page and send a takeover or edit proposal (new story, links, logo/banner + a short reason). Requests wait as `pending` until the admin approves or rejects them in `/admin`; an approved request updates the listing immediately and adds a "Community updated" pill. Limits: 3 open requests per coin, 8 per connection per day.
 - **Watchlist & recent coins** — star any coin on the boards or its page; stored locally in the browser (no account). The search box remembers recently opened coins.
 - **Token safety** — RugCheck (Solana) and GoPlus (EVM) risk reports normalised into a Low / Caution / High risk badge with flags (mint/freeze authority, holder concentration, liquidity locked, honeypot, taxes, owner privileges…). Shown on boards, the screener and coin pages; cached 10 min in memory and persisted stale-safe for 24 h.
 - **Live trades feed** — last 30 swaps on the coin page with side, base amount, price, USD value and wallet, refreshed every 8 s.
 - **Buy links, share buttons, copy CA** — Jupiter/Raydium (Solana), Uniswap/Aerodrome (Base), PancakeSwap (BNB), Trader Joe (Avalanche), Uniswap (Ethereum/Arbitrum/Polygon) plus X/Telegram share and copy-address/link buttons.
 - **Wallet-less checkout** — no login or wallet connection to pay. Creating a listing returns a Solana (or Base) USDC address plus the exact amount due (e.g. `45.004213` USDC) and a QR code; the buyer sends from any wallet or exchange.
-- **Paid listings** — $45 adds a coin's story and links. 15% platform fee, 85% ad budget.
+- **Paid listings** — $45 adds a coin's story and links. Listings are permanent once paid (like DexScreener): they are never expired or auto-removed. 15% platform fee, 85% ad budget.
 - **Automatic on-chain detection** — the server watches the treasury USDC account and matches incoming transfers by exact amount, or verifies a pasted transaction signature. A transaction pays at most one order, and orders are credited only after the transfer is confirmed on-chain.
 - **Optional wallet login** — MetaMask (EVM) and Phantom (Solana) can still log in to keep an account's orders together. Sign a nonce, get a session cookie. Never asks for keys. Guest orders are accessed through their private order link.
-- **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor). Boosts can be bought from the coin page or the order page, as a guest, and each boost is tracked separately.
+- **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor). Each boost runs for `BOOST_DAYS` (default 7) days from payment — or can be ended early from `/admin` — then leaves the Promoted strip while the listing stays. Boosts can be bought from the coin page or the order page, as a guest, and each boost is tracked separately.
 - **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and stored in the database and served from `/uploads/`.
 - **Instant approval** — once the USDC payment is verified on-chain the order is approved automatically (`AUTO_APPROVE=true` by default) and the listing appears in the Promoted strip. Set `AUTO_APPROVE=false` to keep the manual review step. If the server is not configured for auto-approve, or a payment is weird, the manual review flow still exists.
 - **Telegram auto-post** — once a listing or boost is paid, the bot posts it to your channel/group with links and a tracked `/go/:orderId` button (set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`).
@@ -67,6 +68,7 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `DATA_DIR` | Where the local `tdex.db` lives when Turso is not configured (default `./data`) |
 | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Turso database URL and token (required on ephemeral hosts like Render free) |
 | `INFO_PRICE` / `BOOSTS` / `CUT_PERCENT` | Pricing: default $45 listing, 22.5/45/90/225/450 boosts, 15% platform cut |
+| `BOOST_DAYS` | How many days a paid boost stays in the Promoted strip (default `7`). Listings never expire |
 | `PUBLIC_URL` | Public origin used in canonical/OG tags, badge, Telegram posts and the sitemap (defaults to `RENDER_EXTERNAL_URL`, then `https://tdex.onrender.com`) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Bot token and target chat/channel id (e.g. `-1001234567890` or `@channelname`) for auto-posting paid listings and boosts. Leave empty to disable |
 
@@ -85,7 +87,10 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | GET | `/api/tokens/:chain/:address` | — | All pools for a token, token info, paid listing |
 | GET | `/api/safety/:chain/:addresses` | — | Risk summary (`low`/`medium`/`high`/`unknown`, score, flags, source) for up to 30 comma-separated addresses — RugCheck on Solana, GoPlus on EVM |
 | GET | `/api/portfolio/solana/:address` | — | Read-only Solana portfolio: SOL + token balances with DexScreener prices |
-| GET | `/api/promoted` | — | Paid listings for the Promoted strip, boosts aggregated (`orderIds`, `boosted`, `boostCount`, `boostTotal`), boosted first |
+| GET | `/api/promoted` | — | Paid listings for the Promoted strip, active boosts aggregated (`orderIds`, `boosted`, `boostCount`, `boostTotal`), boosted first |
+| GET | `/api/community/:chain/:address` | — | Community request summary for a coin (`pending`, `approvedCount`, `lastApproved`) |
+| POST | `/api/community-requests` | — | Create a `takeover` or `edit` request for a coin with a paid listing (`chain`, `address`, `kind`, `reason`, optional `description`, `website`, `twitter`, `telegram`, `contact`). Rate-limited; stays pending until an admin approves |
+| POST | `/api/community-requests/:id/images/:kind` | — | Optional `logo` (≤1 MB) or `banner` (≤3 MB) for a pending request |
 | GET | `/api/stats` | — | Paid listings, boosts, USDC volume, ad budget, impressions and clicks |
 | POST | `/api/track/impression` / `/api/track/click` | — | `{ ids: [...] }` increments tracking on paid orders (bots ignored) |
 | GET | `/go/:orderId` | — | Counts a click on the order, then 302 to the coin page (used in Telegram posts) |
@@ -107,7 +112,9 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | POST | `/api/orders/:id/edit` | order link or cookie (owner) | Edit coin info for a paid listing |
 | POST | `/api/orders/:id/images/:kind` | order link or cookie (owner) | Upload `logo` (≤1 MB) or `banner` (≤3 MB), PNG/JPEG/WebP |
 | GET | `/api/admin/orders` | `x-admin-key` | List orders |
-| POST | `/api/admin/orders/:id/:action` | `x-admin-key` | `approve`, `start`, `finish`, `reject`, `refund` (optional `{ note }`) |
+| POST | `/api/admin/orders/:id/:action` | `x-admin-key` | `approve`, `start`, `finish`, `reject`, `refund`, or `endboost` (ends a paid boost early); optional `{ note }` |
+| GET | `/api/admin/community-requests` | `x-admin-key` | List takeover / edit requests (`pending` first) |
+| POST | `/api/admin/community-requests/:id/:action` | `x-admin-key` | `approve` (applies the proposed fields to the paid listing) or `reject`; optional `{ note }` |
 | GET | `/api/v1/paid/:chain/:addresses` | — | Paid status for up to 30 comma-separated addresses |
 
 ## Payment flow (direct USDC transfer, no wallet connection)
@@ -124,7 +131,7 @@ Refunds are still manual: send USDC back and mark the order refunded from `/admi
 
 ## Admin
 
-Open http://localhost:3000/admin, paste `ADMIN_KEY`, and manage orders from the table: Approve / Reject while planning, Start ads / Finish after approval, Mark refunded after a decline. Notes on reject/refund are optional.
+Open http://localhost:3000/admin, paste `ADMIN_KEY`, and manage orders from the table: Approve / Reject while planning, Start ads / Finish after approval, End boost for an active boost, Mark refunded after a decline. Below the orders table, "Community requests" lists takeover / edit proposals — Approve live applies the proposed info to the listing right away, Reject leaves it untouched. Notes on reject/refund are optional.
 
 Or from curl:
 
@@ -136,7 +143,7 @@ curl -X POST -H "x-admin-key: $ADMIN_KEY" -H "content-type: application/json" \
   http://localhost:3000/api/admin/orders/<order-id>/approve
 ```
 
-Actions: `approve` (planning/review → approved), `start` (approved → live), `finish` (→ done), `reject` (awaiting_payment/planning/review → rejected), `refund` (rejected/planning/review/approved → refunded). Refunds are manual: send USDC back to the order wallet and mark the order refunded.
+Actions: `approve` (planning/review → approved), `start` (approved → live), `finish` (→ done), `reject` (awaiting_payment/planning/review → rejected), `refund` (rejected/planning/review/approved → refunded), `endboost` (paid boost → expires immediately; listings are never removed). Community requests: `approve` applies the proposed fields to the paid listing, `reject` leaves it unchanged. Refunds are manual: send USDC back to the order wallet and mark the order refunded.
 
 ## Project layout
 
@@ -144,7 +151,7 @@ Actions: `approve` (planning/review → approved), `start` (approved → live), 
 server/
   index.js      Fastify app, routes, CSP, SEO/OG injection, tracking, static serving
   config.js     env + chains + USDC addresses + prices
-  db.js         libSQL client + schema (nonces, sessions, orders, uploads, market_cache) + column migrations
+  db.js         libSQL client + schema (nonces, sessions, orders, community_requests, uploads, market_cache) + column migrations
   auth.js       nonce login (EVM + Solana), sessions
   market.js     GeckoTerminal / DexScreener proxy with cache, trades, screener
   safety.js     RugCheck + GoPlus token risk scoring with memory/DB cache
@@ -153,6 +160,7 @@ server/
   telegram.js   optional bot auto-post for paid listings and boosts
   payments.js   build + verify USDC payments, background Solana watcher
   orders.js     orders, admin actions, public API
+  community.js  community takeover / edit requests + admin review
   assets/       SpaceGrotesk.ttf (font for OG images)
 web/
   index.html    app shell with <!--SEO--><!--/SEO--> marker for server-injected meta
@@ -191,6 +199,7 @@ TREASURY_EVM=0x...        # wallet that receives USDC on Base
 TREASURY_SOL=...          # wallet that receives USDC on Solana
 INFO_PRICE=45
 CUT_PERCENT=15
+BOOST_DAYS=7
 PAYMENTS_ENABLED=true
 ```
 

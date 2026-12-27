@@ -36,7 +36,7 @@ const publicOrder = (o) => ({
   wallet: o.wallet_kind === 'guest' ? 'guest' : `${o.wallet_kind}:${o.wallet_address}`,
   price: o.price_micros / 1e6, adBudget: o.ad_budget_micros / 1e6,
   status: o.status, details: JSON.parse(o.details || '{}'), paymentChain: o.payment_chain,
-  txHash: o.tx_hash, paidAt: o.paid_at, note: o.note, createdAt: o.created_at,
+  txHash: o.tx_hash, paidAt: o.paid_at, expiresAt: o.expires_at || null, note: o.note, createdAt: o.created_at,
   impressions: Number(o.impressions) || 0, clicks: Number(o.clicks) || 0,
   pay: o.status === 'awaiting_payment' && !o.tx_hash ? payInfo(o) : null,
 });
@@ -269,6 +269,13 @@ export function registerAdmin(app) {
     const o = await dbGet('SELECT * FROM orders WHERE id = ?', id);
     if (!o) throw bad(404, 'Order not found.');
     const note = String(req.body?.note || '').slice(0, 300);
+    // Boosts run for BOOST_DAYS and can be ended early from the admin. Listings themselves are never removed.
+    if (action === 'endboost') {
+      if (o.kind !== 'boost' || !o.paid_at) throw bad(409, 'Only paid boosts can be ended.');
+      if (o.expires_at && o.expires_at <= now()) throw bad(409, 'This boost has already ended.');
+      await dbRun('UPDATE orders SET expires_at = ?, note = ?, updated_at = ? WHERE id = ?', now(), note || o.note, now(), id);
+      return publicOrder(await dbGet('SELECT * FROM orders WHERE id = ?', id));
+    }
     const from = o.status;
     let next;
     if (action === 'approve') next = (from === 'planning' || from === 'review') ? 'approved' : null;
@@ -293,15 +300,19 @@ export function registerPublicApi(app) {
       const orders = await dbAll('SELECT * FROM orders WHERE chain = ? AND lower(token_address) = ?', chain.id, addr);
       const publicPaid = orders.filter((o) => PUBLIC_STATUSES.includes(o.status));
       const info = publicPaid.find((o) => o.kind === 'info');
+      const ts = Date.now();
+      const activeBoosts = publicPaid.filter((o) => o.kind === 'boost' && (!o.expires_at || o.expires_at > ts));
       out.push({
         chainId: chain.id,
         tokenAddress: addr,
         paid: Boolean(info),
         paidAt: info ? info.paid_at : null,
-        boosts: publicPaid.filter((o) => o.kind === 'boost').reduce((s, o) => s + o.price_micros / 1e6, 0),
+        permanent: Boolean(info),
+        listingUpdatedAt: info ? info.updated_at : null,
+        boosts: activeBoosts.reduce((s, o) => s + o.price_micros / 1e6, 0),
         orders: publicPaid.map((o) => ({
           type: o.kind === 'info' ? 'tokenInfo' : 'boost', status: o.status,
-          amount: o.price_micros / 1e6, paymentTimestamp: o.paid_at,
+          amount: o.price_micros / 1e6, paymentTimestamp: o.paid_at, expiresAt: o.expires_at || null,
         })),
       });
     }

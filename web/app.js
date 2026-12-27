@@ -40,6 +40,17 @@ async function uploadImage(id, kind, blob) {
   return data;
 }
 
+async function uploadCommunityImage(id, kind, blob) {
+  const res = await fetch(`/api/community-requests/${id}/images/${kind}`, {
+    method: 'POST',
+    headers: { 'content-type': blob.type },
+    body: blob,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Image upload failed');
+  return data;
+}
+
 async function shrinkImage(file, maxW, maxH, quality = 0.9) {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, maxW / bitmap.width, maxH / bitmap.height);
@@ -729,6 +740,91 @@ async function statsPage() {
         h('a', { class: 'btn quiet', href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works'))));
 }
 
+// ---------- community takeover / edit requests (reviewed by the admin before going live) ----------
+function communityCard({ chain, address, sym, d }) {
+  const state = h('div', { class: 'community-state' });
+  const formBox = h('div', { class: 'community-form-box', hidden: true });
+  const toggle = h('button', { type: 'button', class: 'btn quiet btn-sm', 'aria-expanded': 'false' }, 'Suggest an edit / takeover');
+
+  const kind = h('select', { 'aria-label': 'Request type' },
+    h('option', { value: 'takeover' }, 'Community takeover — old team / community is gone'),
+    h('option', { value: 'edit' }, 'Edit / fix the current info'));
+  const desc = h('textarea', { rows: 4, maxlength: 1000, placeholder: 'What is this coin about?' });
+  desc.value = d.description || '';
+  const site = h('input', { type: 'url', placeholder: 'https://', value: d.website || '' });
+  const tw = h('input', { type: 'url', placeholder: 'https://x.com/…', value: d.twitter || '' });
+  const tg = h('input', { type: 'url', placeholder: 'https://t.me/…', value: d.telegram || '' });
+  const logoInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const bannerInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const reason = h('textarea', { rows: 3, maxlength: 500, placeholder: 'What happened? e.g. the original team abandoned the coin, the old links are dead and the community moved to @newx…' });
+  const contact = h('input', { type: 'text', maxlength: 200, placeholder: 'Your X / Telegram so the reviewer can reach you (optional)' });
+  const err = h('p', { class: 'error' });
+  const done = h('p', { class: 'note' });
+  const submit = h('button', { type: 'submit', class: 'btn' }, 'Send for review');
+
+  const refresh = async () => {
+    try {
+      const s = await api(`/community/${chain}/${encodeURIComponent(address)}`);
+      const bits = [];
+      if (d.communityUpdatedAt) {
+        bits.push(h('span', { class: 'pill community-pill', title: `Updated by the community · approved ${new Date(d.communityUpdatedAt).toLocaleString()}` }, 'Community updated'));
+      }
+      bits.push(h('span', { class: 'soft small' }, s.pending > 0
+        ? `${s.pending} request${s.pending > 1 ? 's' : ''} waiting for review by the TDEX team.`
+        : s.lastApproved ? `Last community update approved ${new Date(s.lastApproved.at).toLocaleDateString()}.` : 'No community updates yet.'));
+      state.replaceChildren(...bits);
+    } catch { /* summary is optional */ }
+  };
+  refresh();
+
+  const form = h('form', { class: 'community-form', onsubmit: async (e) => {
+    e.preventDefault();
+    err.textContent = ''; done.textContent = '';
+    submit.disabled = true; submit.textContent = 'Sending…';
+    try {
+      const created = await api('/community-requests', {
+        chain, address, kind: kind.value,
+        description: desc.value, website: site.value.trim(), twitter: tw.value.trim(), telegram: tg.value.trim(),
+        reason: reason.value, contact: contact.value.trim(),
+      });
+      try {
+        if (logoInput.files[0]) await uploadCommunityImage(created.id, 'logo', await shrinkImage(logoInput.files[0], 512, 512, 0.92));
+        if (bannerInput.files[0]) await uploadCommunityImage(created.id, 'banner', await shrinkImage(bannerInput.files[0], 1280, 640, 0.88));
+      } catch (imgErr) {
+        alert(`Request sent, but the image upload failed: ${imgErr.message}. You can send the images in another request.`);
+      }
+      done.textContent = 'Request sent. Nothing changes on this page until the TDEX team reviews and approves it.';
+      reason.value = ''; contact.value = '';
+      logoInput.value = ''; bannerInput.value = '';
+      formBox.hidden = true; toggle.textContent = 'Suggest another edit'; toggle.setAttribute('aria-expanded', 'false');
+      refresh();
+    } catch (x) { err.textContent = x.message; }
+    submit.disabled = false; submit.textContent = 'Send for review';
+  } },
+  h('div', { class: 'community-grid' }, h('label', null, 'Type', kind), h('label', null, 'Your contact (optional)', contact)),
+  h('label', null, 'Story', desc),
+  h('label', null, 'Website', site),
+  h('label', null, 'X / Twitter', tw),
+  h('label', null, 'Telegram', tg),
+  h('div', { class: 'community-grid' }, h('label', null, 'New logo (optional)', logoInput), h('label', null, 'New banner (optional)', bannerInput)),
+  h('label', null, 'Why should this be changed? (required)', reason),
+  err, h('div', { class: 'row', style: { marginTop: '10px' } }, submit, done));
+
+  formBox.append(form);
+  toggle.addEventListener('click', () => {
+    const open = formBox.hidden;
+    formBox.hidden = !open;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.textContent = open ? 'Close' : 'Suggest an edit / takeover';
+  });
+
+  return h('section', { class: 'card community-card' },
+    h('div', { class: 'row community-head' }, h('h2', null, `$${sym} community`), h('span', { class: 'pill' }, 'Human-reviewed'), toggle),
+    state,
+    h('p', { class: 'soft small community-copy' }, 'Listings are paid once and stay forever. If the original team is gone or the community moved on, anyone can propose updated info — a community takeover or a correction. Every request is reviewed by the TDEX team before it goes live, and the listing is never removed.'),
+    formBox);
+}
+
 // ---------- coin page ----------
 let cleanup = null;
 async function poolPage(chain, address) {
@@ -867,7 +963,7 @@ async function poolPage(chain, address) {
   // boost options for an already-paid listing
   const boostCard = data.listing ? h('section', { class: 'card boost-card' },
     h('h2', null, `Boost $${sym}`),
-    h('p', { class: 'soft small' }, 'Boosts put this coin first in the Promoted strip on the home page. Each boost is a separate USDC payment, no wallet connection needed, with its own tracked impressions and clicks.'),
+    h('p', { class: 'soft small' }, `Boosts put this coin first in the Promoted strip on the home page for ${cfg.boostDays} days. Each boost is a separate USDC payment, no wallet connection needed, with its own tracked impressions and clicks. When it ends the coin stays listed permanently.`),
     h('div', { class: 'row boost-opts' }, cfg.boosts.map((amt) => {
       const b = h('button', {
         type: 'button', class: 'btn quiet btn-sm',
@@ -885,12 +981,16 @@ async function poolPage(chain, address) {
     h('div', { class: 'row' },
       d.logo ? h('img', { class: 'logo', src: d.logo, alt: '' }) : null,
       h('h2', null, `About ${sym}`, ' ', h('span', { class: 'pill' }, 'Paid listing'),
-        data.listing.boostTotal > 0 ? [' ', h('span', { class: 'pill boosted-pill' }, `Boosted · $${data.listing.boostTotal.toFixed(2)}`)] : null)),
+        data.listing.boostTotal > 0 ? [' ', h('span', { class: 'pill boosted-pill' }, `Boosted · $${data.listing.boostTotal.toFixed(2)}`)] : null,
+        d.communityUpdatedAt ? [' ', h('span', { class: 'pill community-pill', title: `Updated by the community · approved ${new Date(d.communityUpdatedAt).toLocaleString()}` }, 'Community updated')] : null)),
     d.description ? h('p', null, d.description) : null,
     h('div', { class: 'row' },
       d.website ? h('a', { class: 'btn quiet btn-sm', href: d.website, target: '_blank', rel: 'noopener nofollow ugc' }, 'Website') : null,
       d.twitter ? h('a', { class: 'btn quiet btn-sm', href: d.twitter, target: '_blank', rel: 'noopener nofollow ugc' }, 'X / Twitter') : null,
       d.telegram ? h('a', { class: 'btn quiet btn-sm', href: d.telegram, target: '_blank', rel: 'noopener nofollow ugc' }, 'Telegram') : null)) : null;
+
+  // community takeover / edit requests for a listed coin
+  const communityBox = d ? communityCard({ chain, address: baseAddr, sym, d }) : null;
 
   const aboutFallback = !d && info.description ? h('section', { class: 'card' }, h('h2', null, 'About'), h('p', null, info.description)) : null;
 
@@ -914,6 +1014,7 @@ async function poolPage(chain, address) {
     h('div', { class: 'card chart-card' },
       h('iframe', { class: 'chart', src: dsrc, title: 'Chart', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' })),
     listingCard,
+    communityBox,
     aboutFallback,
     buyCard,
     tradesCard,
@@ -1080,7 +1181,7 @@ function listPage() {
     h('h1', null, 'List your coin, get ads with it'),
     h('p', { class: 'lead' }, `$${cfg.infoPrice} adds your coin’s story and links, and puts $${ads.toFixed(2)} of it into ads for the right people. Pay in USDC — no wallet login needed.`),
     h('div', { class: 'card' }, form),
-    h('p', { class: 'note' }, 'No wallet connection needed. After Continue you get a payment address — send the exact USDC amount from any wallet, exchange or Phantom and the listing is detected automatically.'),
+    h('p', { class: 'note' }, `No wallet connection needed. After Continue you get a payment address — send the exact USDC amount from any wallet, exchange or Phantom and the listing is detected automatically. Listings are permanent: once paid they are never removed (only boosts run for ${cfg.boostDays} days).`),
     h('p', { class: 'soft small' }, `We keep ${cfg.cut}% to run the site and reviews. The rest is ad budget. Payments are checked on-chain and listings are approved automatically once the USDC arrives.`)));
 }
 
@@ -1183,11 +1284,17 @@ async function orderPage(id) {
     } else {
       const paidLive = Boolean(o.paidAt);
       const ctr = o.impressions ? `${((o.clicks / o.impressions) * 100).toFixed(1)}%` : '–';
+      const boostActive = o.kind === 'boost' && paidLive && (!o.expiresAt || o.expiresAt > Date.now());
+      const boostUntil = o.expiresAt ? new Date(o.expiresAt).toLocaleString() : '';
       main = h('div', null,
         h('p', null, o.kind === 'boost'
-          ? (paidLive ? `Payment confirmed. This boost is active and pushes $${o.symbol} up the Promoted strip.` : `Status: ${LABEL[o.status] || o.status}.`)
+          ? (paidLive
+              ? (boostActive
+                  ? `Payment confirmed. This boost is live and pushes $${o.symbol} up the Promoted strip${boostUntil ? ` until ${boostUntil}` : ''}. Boosts run for ${cfg.boostDays} days; the listing itself stays permanently.`
+                  : `This boost ended${boostUntil ? ` on ${boostUntil}` : ''}. The listing stays live permanently — you can buy a new boost any time.`)
+              : `Status: ${LABEL[o.status] || o.status}.`)
           : o.status === 'approved' || o.status === 'live' || o.status === 'done'
-            ? 'Payment confirmed. Your listing is live and appears in the Promoted strip.'
+            ? 'Payment confirmed. Your listing is live and stays permanently — listings are never removed.'
             : `Status: ${LABEL[o.status] || o.status}.`),
         o.details?.description ? h('p', null, o.details.description) : null,
         o.txHash ? h('p', { class: 'soft small' }, 'Transaction: ', h('span', { class: 'addr' }, o.txHash)) : null,
@@ -1203,7 +1310,7 @@ async function orderPage(id) {
 
     const boostBox = o.kind === 'info' && o.paidAt && cfg.paymentsEnabled ? h('div', { class: 'card' },
       h('h2', null, `Boost $${o.symbol}`),
-      h('p', { class: 'soft small' }, 'Boosts put your coin first in the Promoted strip on the home page. Each boost is a separate USDC payment (no wallet connection) with its own impressions and clicks.'),
+      h('p', { class: 'soft small' }, `Boosts put your coin first in the Promoted strip on the home page for ${cfg.boostDays} days. Each boost is a separate USDC payment (no wallet connection) with its own impressions and clicks. Your listing stays permanent when the boost ends.`),
       h('div', { class: 'row boost-opts' }, cfg.boosts.map((amt) => {
         const b = h('button', {
           type: 'button', class: 'btn quiet btn-sm',
@@ -1272,14 +1379,16 @@ function howPage() {
   const ads = cfg.infoPrice * (100 - cfg.cut) / 100;
   app.replaceChildren(h('div', null,
     h('h1', null, 'You list a coin. We advertise it.'),
-    h('p', { class: 'lead' }, `Listing costs $${cfg.infoPrice}. Pay in USDC straight to our address — no wallet login or connection needed. $${ads.toFixed(2)} goes into Telegram ads; we keep ${cfg.cut}% to run the site and reviews.`),
+    h('p', { class: 'lead' }, `Listing costs $${cfg.infoPrice} once and stays permanently — like DexScreener, a paid listing is never removed. Pay in USDC straight to our address, no wallet login or connection needed. $${ads.toFixed(2)} goes into ads; we keep ${cfg.cut}% to run the site and reviews. Boosts are extra and run for ${cfg.boostDays} days.`),
     h('div', { class: 'card' }, h('h2', null, 'How to pay'),
       h('ol', null,
         h('li', null, 'Fill in List a coin and press Continue.'),
         h('li', null, 'Send the exact USDC amount shown to the address on the order page — from any wallet, Phantom or exchange.'),
         h('li', null, 'We watch the blockchain and approve the listing automatically once the payment lands.'),
-        h('li', null, 'Bookmark the order page: it is your private link to follow the listing.'))),
-    h('p', { class: 'note' }, 'Only USDC on the network shown is accepted, and the amount must include the extra decimals so it can be matched to your order. Ads are not wired to a live Telegram Ads account; that part is manual.')));
+        h('li', null, 'Bookmark the order page: it is your private link to follow the listing.'),
+        h('li', null, `Your listing stays permanently. Boosts are optional extras that keep the coin first in the Promoted strip for ${cfg.boostDays} days.`),
+        h('li', null, 'If the original team is gone, the community can request a takeover or edit from the coin page — every request is reviewed by a human before it goes live.'))),
+    h('p', { class: 'note' }, 'Only USDC on the network shown is accepted, and the amount must include the extra decimals so it can be matched to your order.')));
 }
 
 // ---------- admin ----------
@@ -1297,7 +1406,7 @@ async function adminPage() {
   document.title = `Admin — ${cfg.site}`;
   let key = sessionStorage.getItem('tdex_admin_key') || '';
   const wrap = h('div');
-  app.replaceChildren(h('h1', null, 'Admin'), h('p', { class: 'lead' }, 'Approve listings and campaign plans, mark ads live or finished, reject and refund orders.'), wrap);
+  app.replaceChildren(h('h1', null, 'Admin'), h('p', { class: 'lead' }, 'Approve listings, mark ads live or finished, reject and refund orders, end boosts early and review community takeover / edit requests.'), wrap);
 
   const draw = async () => {
     if (!key) {
@@ -1307,12 +1416,14 @@ async function adminPage() {
       } }, h('label', null, 'Admin key (x-admin-key)', input), h('div', { style: { marginTop: '14px' } }, h('button', { class: 'btn' }, 'Open'))));
       return;
     }
-    let orders;
+    let orders; let requests = [];
     try {
-      const res = await fetch('/api/admin/orders', { headers: { 'x-admin-key': key } });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not load orders');
+      const headers = { 'x-admin-key': key };
+      const [oRes, cRes] = await Promise.all([fetch('/api/admin/orders', { headers }), fetch('/api/admin/community-requests', { headers })]);
+      const data = await oRes.json().catch(() => ({}));
+      if (!oRes.ok) throw new Error(data.error || 'Could not load orders');
       orders = data;
+      if (cRes.ok) requests = await cRes.json().catch(() => []);
     } catch (e) {
       wrap.replaceChildren(h('p', { class: 'bad' }, e.message), h('button', { class: 'btn quiet', onclick: () => { key = ''; sessionStorage.removeItem('tdex_admin_key'); draw(); } }, 'Change key'));
       return;
@@ -1327,20 +1438,59 @@ async function adminPage() {
       if (!res.ok) alert(data.error || 'Action failed');
       draw();
     };
+    const actReq = async (id, action) => {
+      const note = action === 'reject' ? prompt('Note for the requester (optional)') : '';
+      if (note === null) return;
+      const res = await fetch(`/api/admin/community-requests/${id}/${action}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-key': key }, body: JSON.stringify({ note }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) alert(data.error || 'Action failed');
+      draw();
+    };
+    const nowMs = Date.now();
     const rows = orders.map((o) => {
       const d = o.details || {};
       const links = [d.website, d.twitter, d.telegram].filter(Boolean).map((u) => h('a', { href: u, target: '_blank', rel: 'noopener nofollow ugc' }, u)).flatMap((a, i) => [i ? ' · ' : '', a]);
       const guest = !o.wallet || o.wallet === 'guest';
       const payer = guest ? 'direct transfer (no login)' : short(o.wallet.split(':').pop());
       const txUrl = `${o.paymentChain === 'base' ? 'https://basescan.org/tx/' : 'https://solscan.io/tx/'}${o.txHash}`;
+      const boostLive = o.kind === 'boost' && o.paidAt && (!o.expiresAt || o.expiresAt > nowMs);
+      const actions = [...(ADMIN_ACTIONS[o.status] || [])];
+      if (boostLive) actions.push(['endboost', 'End boost']);
       return h('tr', null,
         h('td', null, h('b', null, o.symbol), h('div', { class: 'soft small' }, `${o.kind} · ${o.chain}`), h('div', { class: 'small' }, o.kind === 'info' ? h('a', { href: `/${o.chain}/${encodeURIComponent(o.tokenAddress)}`, target: '_blank' }, short(o.tokenAddress)) : '')),
         h('td', null, h('span', { class: 'pill' }, LABEL[o.status] || o.status), h('div', { class: 'soft small' }, `$${o.price} · ads $${o.adBudget.toFixed(2)}`),
-          o.paidAt ? h('div', { class: 'soft small' }, `${o.impressions ?? 0} impressions · ${o.clicks ?? 0} clicks`) : null),
+          o.paidAt ? h('div', { class: 'soft small' }, `${o.impressions ?? 0} impressions · ${o.clicks ?? 0} clicks`) : null,
+          o.kind === 'boost' && o.paidAt ? h('div', { class: 'soft small' }, boostLive
+            ? `boost active until ${o.expiresAt ? new Date(o.expiresAt).toLocaleString() : `+${cfg.boostDays}d`}`
+            : `boost ended${o.expiresAt ? ` ${new Date(o.expiresAt).toLocaleDateString()}` : ''}`) : null,
+          o.kind === 'info' && o.paidAt ? h('div', { class: 'soft small' }, d.communityUpdatedAt ? `community updated ${new Date(d.communityUpdatedAt).toLocaleDateString()}` : 'permanent listing') : null),
         h('td', { class: 'small' }, d.description ? h('div', null, d.description) : null, d.logo ? h('a', { href: d.logo, target: '_blank' }, 'logo') : null, d.logo && d.banner ? ' · ' : '', d.banner ? h('a', { href: d.banner, target: '_blank' }, 'banner') : null, links.length ? h('div', null, links) : null, o.note ? h('div', { class: 'soft' }, `Note: ${o.note}`) : null),
         h('td', { class: 'small' }, o.txHash ? h('a', { href: txUrl, target: '_blank', rel: 'noopener noreferrer' }, short(o.txHash)) : '—', h('div', { class: 'soft' }, payer)),
-        h('td', null, h('div', { class: 'actions' }, (ADMIN_ACTIONS[o.status] || []).map(([action, label]) =>
+        h('td', null, h('div', { class: 'actions' }, actions.map(([action, label]) =>
           h('button', { class: `btn ${action === 'reject' || action === 'refund' ? 'danger' : 'quiet'}`, onclick: () => act(o.id, action) }, label)))));
+    });
+    const pendingCount = requests.filter((r) => r.status === 'pending').length;
+    const reqRows = requests.map((r) => {
+      const f = r.details?.fields || {};
+      const links = [f.website, f.twitter, f.telegram].filter(Boolean).map((u) => h('a', { href: u, target: '_blank', rel: 'noopener nofollow ugc' }, u)).flatMap((a, i) => [i ? ' · ' : '', a]);
+      const fieldsUsed = ['description', 'website', 'twitter', 'telegram', 'logo', 'banner'].filter((k) => f[k] !== undefined && f[k] !== '');
+      return h('tr', null,
+        h('td', null, h('b', null, `$${r.symbol || '?'}`), h('div', { class: 'soft small' }, `${r.chain} · ${r.kind === 'takeover' ? 'takeover' : 'edit'}`),
+          h('a', { class: 'small', href: `/${r.chain}/${encodeURIComponent(r.tokenAddress)}`, target: '_blank' }, short(r.tokenAddress))),
+        h('td', null, h('span', { class: `pill ${r.kind === 'takeover' ? 'boosted-pill' : ''}` }, r.kind === 'takeover' ? 'Community takeover' : 'Edit')),
+        h('td', { class: 'small' }, f.description ? h('div', { class: 'req-desc' }, f.description) : null, links.length ? h('div', null, links) : null,
+          f.logo || f.banner ? h('div', null, f.logo ? h('a', { href: f.logo, target: '_blank' }, 'new logo') : null, f.logo && f.banner ? ' · ' : '', f.banner ? h('a', { href: f.banner, target: '_blank' }, 'new banner') : null) : null,
+          h('div', { class: 'soft small' }, fieldsUsed.length ? `changes: ${fieldsUsed.join(', ')}` : 'text fields unchanged')),
+        h('td', { class: 'small' }, r.details?.reason ? h('div', null, r.details.reason) : null,
+          r.details?.contact ? h('div', { class: 'soft small' }, `Contact: ${r.details.contact}`) : null,
+          r.note ? h('div', { class: 'soft small' }, `Note: ${r.note}`) : null,
+          h('div', { class: 'soft small' }, new Date(r.createdAt).toLocaleString())),
+        h('td', null, h('span', { class: 'pill' }, r.status), r.reviewedAt ? h('div', { class: 'soft small' }, new Date(r.reviewedAt).toLocaleDateString()) : null),
+        h('td', null, r.status === 'pending' ? h('div', { class: 'actions' },
+          h('button', { class: 'btn quiet', onclick: () => actReq(r.id, 'approve') }, 'Approve live'),
+          h('button', { class: 'btn danger', onclick: () => actReq(r.id, 'reject') }, 'Reject')) : '—'));
     });
     wrap.replaceChildren(
       h('div', { class: 'row', style: { marginBottom: '12px' } },
@@ -1348,7 +1498,11 @@ async function adminPage() {
         h('button', { class: 'btn quiet', onclick: draw }, 'Refresh'),
         h('button', { class: 'btn quiet', onclick: () => { key = ''; sessionStorage.removeItem('tdex_admin_key'); draw(); } }, 'Log out')),
       orders.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'admin-table' }, h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Status'), h('th', null, 'Details'), h('th', null, 'Payment'), h('th', null, 'Actions'))), h('tbody', null, rows)))
-        : h('p', { class: 'soft' }, 'No orders yet.'));
+        : h('p', { class: 'soft' }, 'No orders yet.'),
+      h('h2', { class: 'admin-sub' }, `Community requests (${pendingCount} pending)`),
+      h('p', { class: 'soft small' }, 'Approve = the proposed info replaces the listing immediately and a "Community updated" pill appears on the coin page. Reject = nothing changes.'),
+      requests.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'admin-table' }, h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Type'), h('th', null, 'Proposed info'), h('th', null, 'Why / contact'), h('th', null, 'Status'), h('th', null, 'Actions'))), h('tbody', null, reqRows)))
+        : h('p', { class: 'soft' }, 'No community requests yet.'));
   };
   draw();
 }
