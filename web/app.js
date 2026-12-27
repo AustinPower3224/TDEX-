@@ -61,12 +61,25 @@ const ago = (t) => {
   return `${Math.floor(s / 86400)}d`;
 };
 
+const hue = (s) => {
+  let x = 7;
+  for (const ch of String(s || '?')) x = (x * 31 + ch.charCodeAt(0)) % 360;
+  return x;
+};
+const coinAv = (symbol, extra = '') => h('span', {
+  class: `coin-av ${extra}`,
+  style: { background: `linear-gradient(135deg, hsl(${hue(symbol)} 72% 46%), hsl(${(hue(symbol) + 55) % 360} 78% 36%))` },
+}, (symbol || '?').replace(/[^a-zA-Z0-9]/g, '').slice(0, 1).toUpperCase() || '?');
+
 function drawHeader() {
   headerEl.replaceChildren(
-    h('a', { class: 'brand', href: '/' }, cfg?.site || 'TDEX'),
+    h('a', { class: 'brand', href: '/', onclick: (e) => { e.preventDefault(); go('/'); } },
+      h('span', { class: 'brand-mark' }, 'T'), h('span', null, cfg?.site || 'TDEX')),
     h('nav', null,
-      h('a', { href: '/list' }, 'List a coin'),
-      me ? h('a', { href: '/account' }, `My coins (${short(me.address)})`) : h('a', { href: '/login' }, 'Log in'),
+      h('a', { href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, 'List a coin'),
+      me
+        ? h('a', { href: '/account', onclick: (e) => { e.preventDefault(); go('/account'); } }, `My coins (${short(me.address)})`)
+        : h('a', { href: '/login', onclick: (e) => { e.preventDefault(); go('/login'); } }, 'Log in'),
       me ? h('button', { class: 'btn quiet', onclick: async () => { await api('/logout', {}); me = null; drawHeader(); route(); } }, 'Log out') : null),
   );
 }
@@ -101,7 +114,9 @@ function homePage() {
   });
 
   let tab = 'trending', chain = 'solana', boardTurn = 0;
-  const boardBox = h('div'), promoBox = h('div');
+  const boardBox = h('div', { class: 'board-body' }), promoBox = h('div');
+  const searchIco = h('span', { class: 'search-ico' });
+  searchIco.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>';
   const chainSel = h('select', {
     style: { width: 'auto' }, 'aria-label': 'Chain',
     onchange: () => { chain = chainSel.value; loadBoard(); },
@@ -117,27 +132,34 @@ function homePage() {
 
   const loadBoard = async () => {
     const mine = ++boardTurn;
-    boardBox.replaceChildren(h('p', { class: 'soft' }, 'Loading pools…'));
+    boardBox.replaceChildren(h('p', { class: 'loader' }, 'Loading pools…'));
     try {
       const { pools } = await api(`/boards/${chain}?tab=${tab}`);
       if (mine !== boardTurn) return;
-      if (!pools.length) return boardBox.replaceChildren(h('p', { class: 'soft' }, 'No pools on this chain right now.'));
+      if (!pools.length) return boardBox.replaceChildren(h('p', { class: 'soft', style: { padding: '16px 6px' } }, 'No pools on this chain right now.'));
       boardBox.replaceChildren(h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Price'), h('th', null, 'Liquidity'),
-          h('th', null, '24h volume'), h('th', null, '24h'), h('th', null, 'Age'))),
-        h('tbody', null, pools.map((p) => h('tr', {
-          class: 'row-link', style: { cursor: 'pointer' },
-          onclick: () => go(`/${p.chain}/${p.address}`),
-        },
-          h('td', null, h('b', null, p.base.symbol || '?'), h('span', { class: 'soft' }, ` / ${p.quote.symbol}`),
-            h('div', { class: 'soft small' }, p.base.name || p.dex || '')),
-          h('td', { class: 'num' }, usd(p.price)),
-          h('td', { class: 'num' }, usd(p.liquidity)),
-          h('td', { class: 'num' }, usd(p.volume.h24)),
-          h('td', { class: `num ${(p.change.h24 ?? 0) >= 0 ? 'ok' : 'bad'}` }, pct(p.change.h24)),
-          h('td', { class: 'num soft' }, p.createdAt ? ago(p.createdAt) : '–'))))));
+        h('thead', null, h('tr', null,
+          h('th', { class: 'hide-sm', style: { width: '44px' } }, '#'),
+          h('th', null, 'Coin'), h('th', { class: 'num' }, 'Price'),
+          h('th', { class: 'num hide-md' }, 'Liquidity'),
+          h('th', { class: 'num hide-sm' }, '24h volume'),
+          h('th', { class: 'num' }, '24h'),
+          h('th', { class: 'num hide-md' }, 'Age'))),
+        h('tbody', null, pools.map((p, i) => {
+          const c = p.change.h24;
+          return h('tr', { class: 'row-link', onclick: () => go(`/${p.chain}/${p.address}`) },
+            h('td', { class: 'num soft hide-sm' }, i + 1),
+            h('td', null, h('div', { class: 'coin-cell' }, coinAv(p.base.symbol),
+              h('div', null, h('b', null, p.base.symbol || '?'), h('span', { class: 'soft' }, ` / ${p.quote.symbol}`),
+                h('div', { class: 'soft small' }, p.base.name || p.dex || '')))),
+            h('td', { class: 'num' }, usd(p.price)),
+            h('td', { class: 'num soft hide-md' }, usd(p.liquidity)),
+            h('td', { class: 'num soft hide-sm' }, usd(p.volume.h24)),
+            h('td', { class: 'num' }, h('span', { class: `chg ${c === null || c === undefined ? 'flat' : c >= 0 ? 'up' : 'down'}` }, pct(c))),
+            h('td', { class: 'num soft hide-md' }, p.createdAt ? ago(p.createdAt) : '–'));
+        }))));
     } catch (e) {
-      if (mine === boardTurn) boardBox.replaceChildren(h('p', { class: 'bad' }, e.message));
+      if (mine === boardTurn) boardBox.replaceChildren(h('p', { class: 'bad', style: { padding: '16px 6px' } }, e.message));
     }
   };
 
@@ -145,25 +167,30 @@ function homePage() {
     try {
       const list = await api('/promoted');
       if (!list.length) return;
-      promoBox.replaceChildren(h('div', { class: 'promo-strip' }, list.map((o) => h('a', {
-        class: 'promo-card', href: `/${o.chain}/${o.tokenAddress}`,
-        onclick: (e) => { e.preventDefault(); go(`/${o.chain}/${o.tokenAddress}`); },
-      }, o.logo ? h('img', { class: 'logo', src: o.logo, alt: '' }) : h('span', { class: 'pill' }, 'P'),
-      h('div', null, h('b', null, o.symbol), h('div', { class: 'soft small' }, (o.description || 'Paid listing').slice(0, 60)))))));
+      promoBox.replaceChildren(
+        h('div', { class: 'section-label' }, 'Promoted'),
+        h('div', { class: 'promo-strip' }, list.map((o) => h('a', {
+          class: 'promo-card', href: `/${o.chain}/${o.tokenAddress}`,
+          onclick: (e) => { e.preventDefault(); go(`/${o.chain}/${o.tokenAddress}`); },
+        }, o.logo ? h('img', { class: 'logo', src: o.logo, alt: '' }) : h('span', { class: 'pill' }, 'P'),
+        h('div', { style: { minWidth: 0 } }, h('b', null, o.symbol), h('small', null, (o.description || 'Paid listing').slice(0, 60)))))));
     } catch { /* promoted strip is optional */ }
   };
 
-  app.replaceChildren(h('div', null,
-    h('h1', null, 'Live prices, charts and trades.'),
-    h('p', { class: 'lead' }, `Search any coin on any chain. Projects can pay $${cfg.infoPrice} to add their story, links and ads — 10% less than the usual $50.`),
-    h('div', { class: 'search' }, input),
-    out,
-    h('div', { class: 'row', style: { marginTop: '26px', marginBottom: '8px' } },
-      h('a', { class: 'btn', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List your coin — $${cfg.infoPrice}`),
-      h('a', { href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works')),
+  app.replaceChildren(h('div', { class: 'home' },
+    h('section', { class: 'hero' },
+      h('span', { class: 'eyebrow' }, 'Live · multi-chain · verified on-chain'),
+      h('h1', null, 'Every coin.', h('br'), h('span', { class: 'grad' }, 'One sharp terminal.')),
+      h('p', { class: 'lead' }, `Search any coin on any chain. Projects pay $${cfg.infoPrice} to add their story, links and ads — 10% less than the usual $50.`),
+      h('div', { class: 'search' }, searchIco, input),
+      out,
+      h('div', { class: 'row hero-cta' },
+        h('a', { class: 'btn', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List your coin — $${cfg.infoPrice}`),
+        h('a', { class: 'btn quiet', href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works'))),
     promoBox,
-    h('div', { class: 'row board-head' }, tabBtns, chainSel),
-    boardBox));
+    h('section', { class: 'board-card' },
+      h('div', { class: 'row board-head' }, tabBtns, chainSel),
+      boardBox)));
   loadBoard();
   loadPromo();
 }
@@ -192,43 +219,50 @@ async function poolPage(chain, address) {
   };
   paint();
 
-  const dsrc = `https://dexscreener.com/${chain}/${p.address}?embed=1&theme=light&trades=0&info=0`;
+  const dsrc = `https://dexscreener.com/${chain}/${p.address}?embed=1&theme=dark&trades=0&info=0`;
   const otherBox = h('div');
   api(`/tokens/${chain}/${encodeURIComponent(p.base.address)}`).then((t) => {
     const others = t.pools.filter((x) => x.address !== p.address).slice(0, 6);
     if (!others.length) return;
     otherBox.replaceChildren(h('section', { class: 'card' }, h('h2', null, `All ${p.base.symbol} pairs`),
       h('table', null, h('tbody', null, others.map((x) => h('tr', {
-        class: 'row-link', style: { cursor: 'pointer' }, onclick: () => go(`/${x.chain}/${x.address}`),
-      }, h('td', null, `${x.base.symbol} / ${x.quote.symbol}`), h('td', { class: 'soft' }, x.dex || ''),
-      h('td', { class: 'num' }, usd(x.price)), h('td', { class: 'num soft' }, usd(x.liquidity))))))));
+        class: 'row-link', onclick: () => go(`/${x.chain}/${x.address}`),
+      }, h('td', null, h('div', { class: 'coin-cell' }, coinAv(x.base.symbol),
+          h('div', null, h('b', null, x.base.symbol), h('span', { class: 'soft' }, ` / ${x.quote.symbol}`)))),
+        h('td', { class: 'soft' }, x.dex || ''),
+        h('td', { class: 'num' }, usd(x.price)),
+        h('td', { class: 'num soft' }, usd(x.liquidity))))))));
   }).catch(() => {});
 
   app.replaceChildren(
-    h('p', { class: 'soft small' }, h('a', { href: '/', onclick: (e) => { e.preventDefault(); go('/'); } }, 'Search'), ` / ${chain}`),
-    h('h1', null, `${p.base.name || p.base.symbol} (${p.base.symbol})`),
-    h('p', { class: 'soft' }, `${p.quote.symbol} on ${chain} · ${p.dex || 'DEX'} · pair `, h('span', { class: 'addr' }, p.address)),
-    h('div', { class: 'grid', style: { marginTop: '16px' } },
+    h('p', { class: 'crumb soft small' }, h('a', { href: '/', onclick: (e) => { e.preventDefault(); go('/'); } }, 'Home'), ` / ${chain}`),
+    h('div', { class: 'coin-head' },
+      coinAv(p.base.symbol, 'big'),
+      h('div', null,
+        h('h1', null, p.base.name || p.base.symbol, h('span', { class: 'sym' }, `$${p.base.symbol}`)),
+        h('p', { class: 'soft small' }, `${p.quote.symbol} on ${chain} · ${p.dex || 'DEX'} · pair `, h('span', { class: 'addr' }, p.address)))),
+    h('div', { class: 'grid stats' },
       h('div', { class: 'stat' }, h('span', null, 'Price'), priceEl),
       h('div', { class: 'stat' }, h('span', null, 'Liquidity'), liqEl),
       h('div', { class: 'stat' }, h('span', null, '24h volume'), volEl),
       h('div', { class: 'stat' }, h('span', null, 'Market cap / FDV'), capEl),
       h('div', { class: 'stat' }, h('span', null, '24h change'), changeEl)),
-    h('iframe', { class: 'chart', src: dsrc, title: 'Chart', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin', style: { marginTop: '18px' } }),
+    h('div', { class: 'card chart-card' },
+      h('iframe', { class: 'chart', src: dsrc, title: 'Chart', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' })),
     d ? h('section', { class: 'card' },
       d.banner ? h('img', { class: 'banner', src: d.banner, alt: '' }) : null,
       h('div', { class: 'row' },
         d.logo ? h('img', { class: 'logo', src: d.logo, alt: '' }) : null,
-        h('h2', { style: { margin: '0' } }, `About ${p.base.symbol}`, ' ', h('span', { class: 'pill' }, 'Paid listing'))),
+        h('h2', null, `About ${p.base.symbol}`, ' ', h('span', { class: 'pill' }, 'Paid listing'))),
       d.description ? h('p', null, d.description) : null,
       h('div', { class: 'row' },
-        d.website ? h('a', { href: d.website, target: '_blank', rel: 'noopener nofollow ugc' }, 'Website') : null,
-        d.twitter ? h('a', { href: d.twitter, target: '_blank', rel: 'noopener nofollow ugc' }, 'X') : null,
-        d.telegram ? h('a', { href: d.telegram, target: '_blank', rel: 'noopener nofollow ugc' }, 'Telegram') : null)) : null,
+        d.website ? h('a', { class: 'btn quiet', href: d.website, target: '_blank', rel: 'noopener nofollow ugc' }, 'Website') : null,
+        d.twitter ? h('a', { class: 'btn quiet', href: d.twitter, target: '_blank', rel: 'noopener nofollow ugc' }, 'X / Twitter') : null,
+        d.telegram ? h('a', { class: 'btn quiet', href: d.telegram, target: '_blank', rel: 'noopener nofollow ugc' }, 'Telegram') : null)) : null,
     !d && info.description ? h('section', { class: 'card' }, h('h2', null, 'About'), h('p', null, info.description)) : null,
     otherBox,
     h('section', { class: 'card' }, h('h2', null, `Is ${p.base.symbol} yours?`),
-      h('p', null, `Add its banner, story and links. $${Math.round(cfg.infoPrice * (100 - cfg.cut) / 100 * 100) / 100} of the $${cfg.infoPrice} goes into ads for it.`),
+      h('p', { class: 'soft' }, `Add its banner, story and links. $${Math.round(cfg.infoPrice * (100 - cfg.cut) / 100 * 100) / 100} of the $${cfg.infoPrice} goes into ads for it.`),
       h('a', { class: 'btn', href: `/list?chain=${chain}&address=${encodeURIComponent(p.base.address)}`, onclick: (e) => { e.preventDefault(); go(`/list?chain=${chain}&address=${encodeURIComponent(p.base.address)}`); } }, 'Add coin info')),
   );
 
@@ -479,7 +513,7 @@ async function adminPage() {
         h('span', { class: 'soft' }, `${orders.length} orders`),
         h('button', { class: 'btn quiet', onclick: draw }, 'Refresh'),
         h('button', { class: 'btn quiet', onclick: () => { key = ''; sessionStorage.removeItem('tdex_admin_key'); draw(); } }, 'Log out')),
-      orders.length ? h('table', { class: 'admin-table' }, h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Status'), h('th', null, 'Details'), h('th', null, 'Payment'), h('th', null, 'Actions'))), h('tbody', null, rows))
+      orders.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'admin-table' }, h('thead', null, h('tr', null, h('th', null, 'Coin'), h('th', null, 'Status'), h('th', null, 'Details'), h('th', null, 'Payment'), h('th', null, 'Actions'))), h('tbody', null, rows)))
         : h('p', { class: 'soft' }, 'No orders yet.'));
   };
   draw();
