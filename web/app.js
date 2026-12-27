@@ -71,31 +71,65 @@ const coinAv = (symbol, extra = '') => h('span', {
   style: { background: `linear-gradient(135deg, hsl(${hue(symbol)} 72% 46%), hsl(${(hue(symbol) + 55) % 360} 78% 36%))` },
 }, (symbol || '?').replace(/[^a-zA-Z0-9]/g, '').slice(0, 1).toUpperCase() || '?');
 
+const svgEl = (svg, cls = '') => {
+  const s = h('span', { class: `ico ${cls}`.trim(), 'aria-hidden': 'true' });
+  s.innerHTML = svg;
+  return s;
+};
+const ICON = {
+  search: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>',
+  wallet: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M21 12h-6a2 2 0 0 0 0 4h6z"/></svg>',
+  bolt: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>',
+  book: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h13"/><path d="M9 7h6"/></svg>',
+  fire: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 2s4.6 3.7 4.6 8.2c0 1.6-.6 3-1.7 4.1A4.8 4.8 0 0 1 11.5 16 4.8 4.8 0 0 1 6.7 11.2c0-1 .3-1.9.8-2.7.3 1 .9 1.6 1.6 1.9C9.5 7.2 10.6 4.4 12 2z"/></svg>',
+  star: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.6 5.6 6.1.8-4.5 4.2 1.2 6L12 16.7 6.6 19.6l1.2-6L3.3 9.4l6.1-.8z"/></svg>',
+  up: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>',
+  down: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 6 6 4-4 8 8"/><path d="M14 17h7v-7"/></svg>',
+};
+
+const NAV = [
+  ['/', 'Home'],
+  ['/explore', 'Explore'],
+  ['/list', 'Create'],
+  ['/stats', 'Stats'],
+  ['/how', 'About'],
+];
+
 function drawHeader() {
+  const path = location.pathname;
+  const active = NAV.find(([p]) => (p === '/' ? path === '/' : path === p || path.startsWith(`${p}/`)))?.[0] || '';
   headerEl.replaceChildren(
     h('a', { class: 'brand', href: '/', onclick: (e) => { e.preventDefault(); go('/'); } },
-      h('span', { class: 'brand-mark' }, 'T'), h('span', null, cfg?.site || 'TDEX')),
-    h('nav', null,
-      h('a', { href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, 'List a coin'),
-      me
-        ? h('a', { href: '/account', onclick: (e) => { e.preventDefault(); go('/account'); } }, `My coins (${short(me.address)})`)
-        : h('a', { href: '/login', onclick: (e) => { e.preventDefault(); go('/login'); } }, 'Log in'),
-      me ? h('button', { class: 'btn quiet', onclick: async () => { await api('/logout', {}); me = null; drawHeader(); route(); } }, 'Log out') : null),
+      h('span', { class: 'brand-mark' }, 'T'), h('span', { class: 'brand-name' }, cfg?.site || 'TDEX')),
+    h('nav', { class: 'mainnav', 'aria-label': 'Main' }, NAV.map(([p, label]) => h('a', {
+      href: p, class: p === active ? 'active' : '',
+      onclick: (e) => { e.preventDefault(); go(p); },
+    }, label))),
+    me
+      ? h('div', { class: 'wallet-area' },
+          h('a', { class: 'btn wallet-btn', href: '/account', onclick: (e) => { e.preventDefault(); go('/account'); }, title: me.address },
+            svgEl(ICON.wallet), h('span', { class: 'hide-sm' }, short(me.address))),
+          h('button', { class: 'btn quiet logout-btn', onclick: async () => { await api('/logout', {}); me = null; drawHeader(); route(); } }, 'Log out'))
+      : h('a', { class: 'btn wallet-btn', href: '/login', onclick: (e) => { e.preventDefault(); go('/login'); } }, svgEl(ICON.wallet), 'Connect Wallet'),
   );
 }
 
 function go(url) { history.pushState(null, '', url); route(); scrollTo(0, 0); }
 
-// ---------- home ----------
-const TABS = [['trending', 'Trending'], ['new', 'New pairs'], ['gainers', 'Gainers'], ['losers', 'Losers']];
+// ---------- search / boards ----------
 const pct = (v) => (v === null || v === undefined ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`);
+const TABS = [
+  ['trending', 'Trending', ICON.fire],
+  ['new', 'New pairs', ICON.star],
+  ['gainers', 'Gainers', ICON.up],
+  ['losers', 'Losers', ICON.down],
+];
 
-function homePage() {
-  document.title = `${cfg.site} — live prices, charts and trades`;
+function buildSearch() {
   const out = h('ul', { class: 'search-results' });
   let turn = 0;
   const input = h('input', {
-    type: 'search', placeholder: 'Search a coin or paste a contract address', autocomplete: 'off',
+    type: 'search', placeholder: 'Search a coin or paste a contract address…', autocomplete: 'off', 'aria-label': 'Search coins',
     oninput: async () => {
       const mine = ++turn, q = input.value.trim();
       if (q.length < 2) return out.replaceChildren();
@@ -105,94 +139,292 @@ function homePage() {
         const items = pools.length
           ? pools.map((p) => h('li', null,
               h('a', { href: `/${p.chain}/${p.address}`, onclick: (e) => { e.preventDefault(); go(`/${p.chain}/${p.address}`); } },
-                h('b', null, p.base.symbol), ` / ${p.quote.symbol}`,
+                h('b', null, `$${p.base.symbol}`), ` / ${p.quote.symbol}`,
                 h('span', { class: 'soft' }, ` · ${p.chain} · ${usd(p.liquidity)} liquidity`))))
           : [h('li', { class: 'soft' }, 'No coins found. Try the full contract address.')];
         out.replaceChildren(...items);
       } catch (e) { out.replaceChildren(h('li', { class: 'bad' }, e.message)); }
     },
   });
+  const box = h('div', { class: 'search-wrap' },
+    h('div', { class: 'search' }, svgEl(ICON.search, 'search-ico'), input, h('kbd', { class: 'kbd hide-sm' }, 'Ctrl + K')),
+    out);
+  return { box, input };
+}
 
-  let tab = 'trending', chain = 'solana', boardTurn = 0;
-  const boardBox = h('div', { class: 'board-body' }), promoBox = h('div');
-  const searchIco = h('span', { class: 'search-ico' });
-  searchIco.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>';
-  const chainSel = h('select', {
-    style: { width: 'auto' }, 'aria-label': 'Chain',
-    onchange: () => { chain = chainSel.value; loadBoard(); },
-  }, cfg.chains.map((c) => h('option', { value: c.id, selected: c.id === chain }, c.name)));
-  const tabBtns = h('div', { class: 'tabs' }, TABS.map(([id, label]) => h('button', {
-    type: 'button', class: id === tab ? 'on' : '',
+/** Stylised 24h trend glyph: direction and amplitude follow the real 24h change; the wiggle is seeded by the pair address. */
+function sparkline(p) {
+  const c = p.change.h24;
+  const up = (c ?? 0) >= 0;
+  const amp = Math.min(1, Math.abs(c ?? 0) / 20);
+  let rnd = hue(p.address) + 13;
+  const n = 10, pts = [];
+  for (let i = 0; i < n; i++) {
+    rnd = (rnd * 9301 + 49297) % 233280;
+    const noise = (rnd / 233280 - 0.5) * 2;
+    const t = i / (n - 1);
+    const trend = up ? t : 1 - t;
+    const y = 20 - trend * (8 + amp * 8) - noise * 3;
+    pts.push(`${(t * 64).toFixed(1)} ${Math.max(2, Math.min(22, y)).toFixed(1)}`);
+  }
+  const s = h('span', { class: `spark ${up ? 'up' : 'down'}`, 'aria-hidden': 'true' });
+  s.innerHTML = `<svg viewBox="0 0 64 24" width="66" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="${pts.join(' ')}"/></svg>`;
+  return s;
+}
+
+const chainDot = (chainId) => h('span', { class: `chain-dot c-${chainId}`, 'aria-hidden': 'true' });
+
+function boardSection(initialChain = 'solana') {
+  let tab = 'trending', chain = initialChain, turn = 0;
+  const body = h('div', { class: 'board-body' });
+  const select = h('select', { class: 'chain-select', 'aria-label': 'Chain' },
+    cfg.chains.map((c) => h('option', { value: c.id, selected: c.id === chain }, c.name)));
+  const dotBox = h('span', { class: 'chain-dot' });
+  const setChain = (id) => { chain = id; dotBox.className = `chain-dot c-${id}`; };
+  setChain(chain);
+  select.addEventListener('change', () => { setChain(select.value); load(); });
+  const chainPick = h('div', { class: 'chain-pick' }, dotBox, select);
+  const tabs = h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, label, svg]) => h('button', {
+    type: 'button', role: 'tab', class: id === tab ? 'on' : '',
     onclick: (e) => {
       tab = id;
-      for (const b of tabBtns.children) b.classList.toggle('on', b === e.currentTarget);
-      loadBoard();
+      for (const b of tabs.children) b.classList.toggle('on', b === e.currentTarget);
+      load();
     },
-  }, label)));
+  }, svgEl(svg, 'tab-ico'), label)));
 
-  const loadBoard = async () => {
-    const mine = ++boardTurn;
-    boardBox.replaceChildren(h('p', { class: 'loader' }, 'Loading pools…'));
+  const load = async () => {
+    const mine = ++turn;
+    body.replaceChildren(h('p', { class: 'loader' }, 'Loading pools…'));
     try {
       const { pools } = await api(`/boards/${chain}?tab=${tab}`);
-      if (mine !== boardTurn) return;
-      if (!pools.length) return boardBox.replaceChildren(h('p', { class: 'soft', style: { padding: '16px 6px' } }, 'No pools on this chain right now.'));
-      boardBox.replaceChildren(h('table', null,
+      if (mine !== turn) return;
+      if (!pools.length) return body.replaceChildren(h('p', { class: 'soft empty' }, 'No pools on this chain right now.'));
+      body.replaceChildren(h('table', { class: 'board-table' },
         h('thead', null, h('tr', null,
-          h('th', { class: 'hide-sm', style: { width: '44px' } }, '#'),
+          h('th', { class: 'hide-sm', style: { width: '40px' } }, '#'),
           h('th', null, 'Coin'), h('th', { class: 'num' }, 'Price'),
           h('th', { class: 'num hide-md' }, 'Liquidity'),
           h('th', { class: 'num hide-sm' }, '24h volume'),
           h('th', { class: 'num' }, '24h'),
-          h('th', { class: 'num hide-md' }, 'Age'))),
+          h('th', { class: 'num hide-md' }, 'Age'),
+          h('th', { class: 'spark-cell hide-md', 'aria-label': '24h trend' }),
+          h('th', { class: 'act-cell' }, 'Actions'))),
         h('tbody', null, pools.map((p, i) => {
           const c = p.change.h24;
           return h('tr', { class: 'row-link', onclick: () => go(`/${p.chain}/${p.address}`) },
-            h('td', { class: 'num soft hide-sm' }, i + 1),
+            h('td', { class: 'num soft hide-sm rank' }, i + 1),
             h('td', null, h('div', { class: 'coin-cell' }, coinAv(p.base.symbol),
-              h('div', null, h('b', null, p.base.symbol || '?'), h('span', { class: 'soft' }, ` / ${p.quote.symbol}`),
+              h('div', { class: 'coin-meta' },
+                h('div', { class: 'coin-sym' }, h('b', null, `$${p.base.symbol || '?'}`), h('span', { class: 'quote' }, ` / ${p.quote.symbol}`)),
                 h('div', { class: 'soft small' }, p.base.name || p.dex || '')))),
-            h('td', { class: 'num' }, usd(p.price)),
+            h('td', { class: 'num price' }, usd(p.price)),
             h('td', { class: 'num soft hide-md' }, usd(p.liquidity)),
             h('td', { class: 'num soft hide-sm' }, usd(p.volume.h24)),
             h('td', { class: 'num' }, h('span', { class: `chg ${c === null || c === undefined ? 'flat' : c >= 0 ? 'up' : 'down'}` }, pct(c))),
-            h('td', { class: 'num soft hide-md' }, p.createdAt ? ago(p.createdAt) : '–'));
+            h('td', { class: 'num soft hide-md' }, p.createdAt ? ago(p.createdAt) : '–'),
+            h('td', { class: 'spark-cell hide-md' }, sparkline(p)),
+            h('td', { class: 'act-cell' }, h('a', {
+              class: 'trade-btn', href: `https://dexscreener.com/${p.chain}/${p.address}`, target: '_blank', rel: 'noopener noreferrer',
+              onclick: (e) => e.stopPropagation(),
+            }, 'Trade ↗')));
         }))));
     } catch (e) {
-      if (mine === boardTurn) boardBox.replaceChildren(h('p', { class: 'bad', style: { padding: '16px 6px' } }, e.message));
+      if (mine === turn) body.replaceChildren(h('p', { class: 'bad empty' }, e.message));
     }
   };
+  load();
+  return h('section', { class: 'board-card' },
+    h('div', { class: 'row board-head' }, tabs, chainPick),
+    body);
+}
 
-  const loadPromo = async () => {
-    try {
-      const list = await api('/promoted');
-      if (!list.length) return;
-      promoBox.replaceChildren(
-        h('div', { class: 'section-label' }, 'Promoted'),
-        h('div', { class: 'promo-strip' }, list.map((o) => h('a', {
-          class: 'promo-card', href: `/${o.chain}/${o.tokenAddress}`,
-          onclick: (e) => { e.preventDefault(); go(`/${o.chain}/${o.tokenAddress}`); },
-        }, o.logo ? h('img', { class: 'logo', src: o.logo, alt: '' }) : h('span', { class: 'pill' }, 'P'),
-        h('div', { style: { minWidth: 0 } }, h('b', null, o.symbol), h('small', null, (o.description || 'Paid listing').slice(0, 60)))))));
-    } catch { /* promoted strip is optional */ }
-  };
+// ---------- hero illustration ----------
+const HERO_ART = `<svg viewBox="0 0 560 380" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#39e6c0" stop-opacity=".45"/>
+      <stop offset="45%" stop-color="#5b7cff" stop-opacity=".22"/>
+      <stop offset="100%" stop-color="#5b7cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="coinRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#39f0c4"/>
+      <stop offset="50%" stop-color="#4fc3ff"/>
+      <stop offset="100%" stop-color="#a66bff"/>
+    </linearGradient>
+    <linearGradient id="coinFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2bc9b6"/>
+      <stop offset="45%" stop-color="#4a6cf0"/>
+      <stop offset="100%" stop-color="#7a4be0"/>
+    </linearGradient>
+    <radialGradient id="faceShine" cx="35%" cy="25%" r="75%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity=".45"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity=".06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity=".25"/>
+    </radialGradient>
+    <linearGradient id="tGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#bdf7ff"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#39e6c0" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#39e6c0" stop-opacity=".9"/>
+      <stop offset="100%" stop-color="#8b6cff" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="mount" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#16203f"/>
+      <stop offset="100%" stop-color="#05070f"/>
+    </linearGradient>
+    <linearGradient id="mount2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1f2c5c"/>
+      <stop offset="100%" stop-color="#070a16"/>
+    </linearGradient>
+    <linearGradient id="sol" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#b06bff"/>
+      <stop offset="100%" stop-color="#35e6c4"/>
+    </linearGradient>
+    <radialGradient id="badgeG" cx="35%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity=".35"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g fill="#cfe4ff">
+    <circle cx="36" cy="42" r="1.5" opacity=".7"/><circle cx="118" cy="24" r="1" opacity=".5"/>
+    <circle cx="176" cy="60" r="1.2" opacity=".45"/><circle cx="268" cy="30" r="1.4" opacity=".6"/>
+    <circle cx="432" cy="26" r="1.2" opacity=".5"/><circle cx="486" cy="120" r="1" opacity=".5"/>
+    <circle cx="72" cy="150" r="1.2" opacity=".4"/><circle cx="252" cy="136" r="1" opacity=".5"/>
+    <circle cx="412" cy="112" r="1.3" opacity=".4"/><circle cx="548" cy="150" r="1.2" opacity=".6"/>
+    <circle cx="92" cy="248" r="1.3" opacity=".45"/><circle cx="530" cy="300" r="1.2" opacity=".4"/>
+  </g>
+
+  <circle cx="345" cy="165" r="198" fill="url(#glow)"/>
+
+  <g transform="rotate(-15 345 170)" fill="none">
+    <ellipse cx="345" cy="182" rx="228" ry="60" stroke="url(#orbit)" stroke-width="2"/>
+    <ellipse cx="345" cy="182" rx="192" ry="47" stroke="#6f8cff" stroke-opacity=".25" stroke-width="1.2"/>
+  </g>
+
+  <path d="M0 380v-48l58-30 46 22 52-46 64 40 60-34 58 30 52-44 56 36 50-22 64 34v62z" fill="url(#mount)" opacity=".95"/>
+  <path d="M0 380v-34l70-22 62 20 70-36 80 34 66-20 74 26 60-18 78 26v24z" fill="url(#mount2)" opacity=".75"/>
+
+  <circle cx="359" cy="183" r="92" fill="#141d4a"/>
+  <circle cx="345" cy="170" r="93" fill="url(#coinRim)"/>
+  <circle cx="345" cy="170" r="85" fill="#0c1430"/>
+  <circle cx="345" cy="170" r="80" fill="url(#coinFace)"/>
+  <circle cx="345" cy="170" r="80" fill="url(#faceShine)"/>
+  <circle cx="345" cy="170" r="80" fill="none" stroke="#ffffff" stroke-opacity=".28" stroke-width="1.5"/>
+  <text x="348" y="213" text-anchor="middle" font-family="'Space Grotesk',system-ui,sans-serif" font-weight="700" font-size="118" fill="#06202a" opacity=".35">T</text>
+  <text x="345" y="209" text-anchor="middle" font-family="'Space Grotesk',system-ui,sans-serif" font-weight="700" font-size="118" fill="url(#tGrad)">T</text>
+
+  <g>
+    <circle cx="207" cy="89" r="31" fill="#0c2a1f"/>
+    <circle cx="205" cy="86" r="31" fill="#1f8a5b"/>
+    <circle cx="205" cy="86" r="31" fill="url(#badgeG)"/>
+    <circle cx="205" cy="86" r="31" fill="none" stroke="#7dffb2" stroke-opacity=".45"/>
+    <text x="205" y="97" text-anchor="middle" font-size="30">🐸</text>
+  </g>
+  <g>
+    <circle cx="512" cy="81" r="29" fill="#3a1c08"/>
+    <circle cx="510" cy="78" r="29" fill="#b25a1c"/>
+    <circle cx="510" cy="78" r="29" fill="url(#badgeG)"/>
+    <circle cx="510" cy="78" r="29" fill="none" stroke="#ffc47d" stroke-opacity=".45"/>
+    <text x="510" y="89" text-anchor="middle" font-size="28">🐶</text>
+  </g>
+  <g>
+    <circle cx="152" cy="211" r="27" fill="#141a45"/>
+    <circle cx="150" cy="208" r="27" fill="#3b3f8f"/>
+    <circle cx="150" cy="208" r="27" fill="url(#badgeG)"/>
+    <circle cx="150" cy="208" r="27" fill="none" stroke="#a9b4ff" stroke-opacity=".45"/>
+    <text x="150" y="218" text-anchor="middle" font-size="25">🐱</text>
+  </g>
+  <g>
+    <circle cx="525" cy="203" r="28" fill="#070b16"/>
+    <circle cx="523" cy="200" r="28" fill="#0e1530"/>
+    <circle cx="523" cy="200" r="28" fill="url(#badgeG)"/>
+    <circle cx="523" cy="200" r="28" fill="none" stroke="#8f9dff" stroke-opacity=".4"/>
+    <g transform="translate(509 189) skewX(-14)" fill="url(#sol)">
+      <rect x="0" y="0" width="28" height="5.5" rx="2.2"/>
+      <rect x="0" y="10" width="28" height="5.5" rx="2.2"/>
+      <rect x="0" y="20" width="28" height="5.5" rx="2.2"/>
+    </g>
+  </g>
+</svg>`;
+
+const heroArt = () => {
+  const d = h('div', { class: 'hero-art' });
+  d.innerHTML = HERO_ART;
+  return d;
+};
+
+// ---------- home / explore / stats ----------
+function homePage() {
+  document.title = `${cfg.site} — every coin, one sharp terminal`;
+  const { box: searchBox, input } = buildSearch();
+  const promoBox = h('div');
+  api('/promoted').then((list) => {
+    if (!list.length) return;
+    promoBox.replaceChildren(
+      h('div', { class: 'section-label' }, 'Promoted'),
+      h('div', { class: 'promo-strip' }, list.map((o) => h('a', {
+        class: 'promo-card', href: `/${o.chain}/${o.tokenAddress}`,
+        onclick: (e) => { e.preventDefault(); go(`/${o.chain}/${o.tokenAddress}`); },
+      }, o.logo ? h('img', { class: 'logo', src: o.logo, alt: '' }) : coinAv(o.symbol),
+      h('div', { style: { minWidth: 0 } }, h('b', null, `$${o.symbol}`), h('small', null, (o.description || 'Paid listing').slice(0, 60)))))));
+  }).catch(() => {});
 
   app.replaceChildren(h('div', { class: 'home' },
     h('section', { class: 'hero' },
-      h('span', { class: 'eyebrow' }, 'Live · multi-chain · verified on-chain'),
-      h('h1', null, 'Every coin.', h('br'), h('span', { class: 'grad' }, 'One sharp terminal.')),
-      h('p', { class: 'lead' }, `Search any coin on any chain. Projects pay $${cfg.infoPrice} to add their story, links and ads — 10% less than the usual $50.`),
-      h('div', { class: 'search' }, searchIco, input),
-      out,
-      h('div', { class: 'row hero-cta' },
-        h('a', { class: 'btn', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List your coin — $${cfg.infoPrice}`),
-        h('a', { class: 'btn quiet', href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works'))),
+      h('div', { class: 'hero-copy' },
+        h('span', { class: 'eyebrow' }, 'Live · multi-chain · verified on-chain'),
+        h('h1', null, 'Every coin.', h('br'), h('span', { class: 'grad' }, 'One sharp terminal.')),
+        h('p', { class: 'lead' }, `Search any coin on any chain. Projects pay $${cfg.infoPrice} to add their story, links and ads — 10% less than the usual $50.`),
+        searchBox,
+        h('div', { class: 'row hero-cta' },
+          h('a', { class: 'btn primary', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, svgEl(ICON.bolt), `List your coin — $${cfg.infoPrice}`),
+          h('a', { class: 'btn quiet', href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, svgEl(ICON.book), 'How it works'))),
+      heroArt()),
     promoBox,
-    h('section', { class: 'board-card' },
-      h('div', { class: 'row board-head' }, tabBtns, chainSel),
-      boardBox)));
-  loadBoard();
-  loadPromo();
+    boardSection('solana')));
+
+  const onKey = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); }
+  };
+  addEventListener('keydown', onKey);
+  cleanup = () => removeEventListener('keydown', onKey);
+}
+
+function explorePage() {
+  document.title = `Explore — ${cfg.site}`;
+  app.replaceChildren(
+    h('div', { class: 'page-head' },
+      h('span', { class: 'eyebrow' }, 'Explore'),
+      h('h1', null, 'Live pairs.', h('br'), h('span', { class: 'grad' }, 'Every chain, one board.')),
+      h('p', { class: 'lead' }, 'Trending, new pairs, gainers and losers — pick a tab and a chain. Click any row for the chart, stats and story.')),
+    boardSection('solana'));
+}
+
+async function statsPage() {
+  document.title = `Stats — ${cfg.site}`;
+  let s;
+  try { s = await api('/stats'); } catch (e) { return app.replaceChildren(h('p', { class: 'bad' }, e.message)); }
+  app.replaceChildren(
+    h('div', { class: 'page-head' },
+      h('span', { class: 'eyebrow' }, 'Stats'),
+      h('h1', null, 'The numbers,', h('br'), h('span', { class: 'grad' }, 'verified on-chain.')),
+      h('p', { class: 'lead' }, 'Every listing and boost is counted only after its USDC payment is confirmed on the blockchain.')),
+    h('div', { class: 'grid stats' },
+      h('div', { class: 'stat' }, h('span', null, 'Paid listings'), h('b', null, String(s.listings))),
+      h('div', { class: 'stat' }, h('span', null, 'Boosts'), h('b', null, String(s.boosts))),
+      h('div', { class: 'stat' }, h('span', null, 'Paid in USDC'), h('b', null, usd(s.totalVolume))),
+      h('div', { class: 'stat' }, h('span', null, 'Ad budget unlocked'), h('b', null, usd(s.adBudget))),
+      h('div', { class: 'stat' }, h('span', null, 'Listing price'), h('b', null, `$${s.infoPrice}`)),
+      h('div', { class: 'stat' }, h('span', null, 'Chains covered'), h('b', null, String(s.chains)))),
+    h('div', { class: 'card' }, h('h2', null, `Put your coin in front of the whole terminal for $${s.infoPrice}`),
+      h('p', { class: 'soft' }, `We keep ${s.cut}% to run the site; the rest is ad budget for your coin. Listings are approved automatically once the USDC payment is confirmed on-chain.`),
+      h('div', { class: 'row', style: { marginTop: '14px' } },
+        h('a', { class: 'btn primary', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List your coin — $${s.infoPrice}`),
+        h('a', { class: 'btn quiet', href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How it works'))));
 }
 
 // ---------- coin page ----------
@@ -215,7 +447,8 @@ async function poolPage(chain, address) {
     volEl.textContent = usd(p.volume.h24);
     capEl.textContent = usd(p.mcap ?? p.fdv);
     changeEl.textContent = pct(p.change.h24);
-    changeEl.className = (p.change.h24 ?? 0) >= 0 ? 'ok' : 'bad';
+    const ch = p.change.h24;
+    changeEl.className = `chg ${ch === null || ch === undefined ? 'flat' : ch >= 0 ? 'up' : 'down'}`;
   };
   paint();
 
@@ -235,12 +468,13 @@ async function poolPage(chain, address) {
   }).catch(() => {});
 
   app.replaceChildren(
-    h('p', { class: 'crumb soft small' }, h('a', { href: '/', onclick: (e) => { e.preventDefault(); go('/'); } }, 'Home'), ` / ${chain}`),
+    h('p', { class: 'crumb soft small' }, h('a', { href: '/explore', onclick: (e) => { e.preventDefault(); go('/explore'); } }, 'Explore'), ` / ${chain}`),
     h('div', { class: 'coin-head' },
       coinAv(p.base.symbol, 'big'),
-      h('div', null,
+      h('div', { class: 'coin-title' },
         h('h1', null, p.base.name || p.base.symbol, h('span', { class: 'sym' }, `$${p.base.symbol}`)),
-        h('p', { class: 'soft small' }, `${p.quote.symbol} on ${chain} · ${p.dex || 'DEX'} · pair `, h('span', { class: 'addr' }, p.address)))),
+        h('p', { class: 'soft small' }, `${p.quote.symbol} on ${chain} · ${p.dex || 'DEX'} · pair `, h('span', { class: 'addr' }, p.address))),
+      h('a', { class: 'trade-btn coin-trade', href: `https://dexscreener.com/${chain}/${p.address}`, target: '_blank', rel: 'noopener noreferrer' }, 'Trade ↗')),
     h('div', { class: 'grid stats' },
       h('div', { class: 'stat' }, h('span', null, 'Price'), priceEl),
       h('div', { class: 'stat' }, h('span', null, 'Liquidity'), liqEl),
@@ -427,13 +661,17 @@ async function accountPage() {
   let list;
   try { list = await api('/account'); } catch (e) { return app.replaceChildren(h('p', { class: 'bad' }, e.message)); }
   app.replaceChildren(
-    h('h1', null, 'My coins'),
-    h('p', { class: 'soft' }, `Logged in as ${short(me.address)}`),
+    h('div', { class: 'page-head' },
+      h('span', { class: 'eyebrow' }, 'Account'),
+      h('h1', null, 'My coins'),
+      h('p', { class: 'soft' }, `Logged in as ${short(me.address)}`)),
     list.length ? h('div', null, list.map((o) => h('div', { class: 'card row' },
-      h('div', { style: { flex: 1 } }, h('b', null, o.symbol), h('div', { class: 'soft small' }, `${o.kind === 'info' ? 'Coin info' : 'Boost'} · ${LABEL[o.status] || o.status}`)),
+      h('div', { style: { flex: 1 } }, h('b', null, `$${o.symbol}`), h('div', { class: 'soft small' }, `${o.kind === 'info' ? 'Coin info' : 'Boost'} · ${LABEL[o.status] || o.status}`)),
       h('div', { class: 'num' }, `$${o.price}`),
       h('a', { class: 'btn quiet', href: `/order/${o.id}`, onclick: (e) => { e.preventDefault(); go(`/order/${o.id}`); } }, o.status === 'awaiting_payment' && !o.txHash ? 'Pay' : 'Open')))) : h('p', { class: 'soft' }, 'Nothing yet.'),
-    h('a', { class: 'btn', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, 'List a coin'));
+    h('div', { class: 'row', style: { marginTop: '18px' } },
+      h('a', { class: 'btn primary', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List a coin — $${cfg.infoPrice}`),
+      h('button', { class: 'btn quiet', onclick: async () => { await api('/logout', {}); me = null; drawHeader(); go('/'); } }, 'Log out')));
 }
 
 // ---------- how ----------
@@ -523,9 +761,12 @@ async function adminPage() {
 async function route() {
   if (!cfg) return;
   if (cleanup) { cleanup(); cleanup = null; }
+  drawHeader();
   const parts = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const [a, b] = parts;
   if (!a) return homePage();
+  if (a === 'explore') return explorePage();
+  if (a === 'stats') return statsPage();
   if (a === 'login') return loginPage();
   if (a === 'list') return listPage();
   if (a === 'account') return accountPage();

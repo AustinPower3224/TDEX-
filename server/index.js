@@ -91,6 +91,22 @@ app.get('/api/promoted', async () => {
   });
 });
 
+app.get('/api/stats', async () => {
+  const rows = await dbAll(`SELECT kind, price_micros, ad_budget_micros FROM orders
+    WHERE paid_at IS NOT NULL AND status NOT IN ('rejected','refunded')`);
+  const total = rows.reduce((s, o) => s + o.price_micros, 0) / 1e6;
+  const ads = rows.reduce((s, o) => s + o.ad_budget_micros, 0) / 1e6;
+  return {
+    listings: rows.filter((o) => o.kind === 'info').length,
+    boosts: rows.filter((o) => o.kind === 'boost').length,
+    totalVolume: Math.round(total * 100) / 100,
+    adBudget: Math.round(ads * 100) / 100,
+    chains: chains.length,
+    infoPrice: config.prices.info,
+    cut: config.cutPercent,
+  };
+});
+
 app.get('/api/tokens/:chain/:address', async (req) => {
   networkOf(req.params.chain);
   const [pools, info] = await Promise.all([
