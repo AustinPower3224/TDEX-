@@ -18,6 +18,24 @@ const ERC20_ABI = parseAbi([
 const baseClient = () => createPublicClient({ chain: base, transport: http(config.baseRpc) });
 const solConnection = () => new Connection(config.solanaRpc, 'confirmed');
 
+// Fetch a parsed Solana transaction across message versions. Mainnet now produces version 1 transactions
+// (and will produce newer ones); web3.js v1 throws "Transaction version (N) is not supported" whenever the
+// requested maxSupportedTransactionVersion is lower than the tx's version, so ask for the configured
+// version and bump it automatically when the RPC tells us a newer one exists on-chain.
+async function getSolanaTx(conn, signature) {
+  let version = config.solanaTxVersion;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return await conn.getParsedTransaction(signature, { maxSupportedTransactionVersion: version, commitment: 'confirmed' });
+    } catch (e) {
+      const m = /Transaction version \((\d+)\) is not supported/i.exec(String(e?.message || e));
+      if (m && Number(m[1]) > version) { version = Number(m[1]); continue; }
+      throw e;
+    }
+  }
+  return null;
+}
+
 /** Build the USDC payment transaction for an order. Server-side only (connected-wallet flow). */
 export async function buildPayment(order, walletKind) {
   if (!config.paymentsEnabled) throw Object.assign(new Error('Payments are closed.'), { status: 503 });
@@ -142,9 +160,12 @@ async function verifySolana(order, txHash) {
   const conn = solConnection();
   let tx;
   try {
-    tx = await conn.getParsedTransaction(txHash, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' });
-  } catch {
-    throw new Error('Transaction not found yet. Wait a moment and reload.');
+    tx = await getSolanaTx(conn, txHash);
+  } catch (e) {
+    const msg = String(e?.message || e);
+    // RPC hiccup / timeout: the client retries; anything else is diagnosed by the node.
+    if (/not found|could not find|invalid param/i.test(msg)) throw new Error('Transaction not found yet. Wait a moment and reload.');
+    throw new Error('Solana RPC is temporarily unavailable. Try again in a moment.');
   }
   if (!tx) throw new Error('Transaction not found yet. Wait a moment and reload.');
   if (tx.meta?.err) throw new Error('Transaction failed on-chain.');
@@ -153,6 +174,11 @@ async function verifySolana(order, txHash) {
   const dest = getAssociatedTokenAddressSync(mint, treasury).toBase58();
   const { paid, from } = parseSolanaTransfers(tx, dest);
   if (paid !== BigInt(order.price_micros)) throw new Error('Payment amount does not match the order.');
+  // A payment must be made for this order (small grace for clock skew), not an old transfer that happens to match.
+  const blockMs = typeof tx.blockTime === 'number' ? tx.blockTime * 1000 : null;
+  if (blockMs !== null && blockMs < order.created_at - 5 * 60_000) {
+    throw new Error('That transaction was sent before this order was created. Pay this order and paste its transaction.');
+  }
   return { chain: 'solana', from, paid: paid.toString() };
 }
 
@@ -163,11 +189,23 @@ export async function creditOrder(order, txHash, from, chain) {
   const note = config.autoApprove && !order.note ? 'Payment confirmed on-chain. Listing approved automatically.' : order.note;
   const boostExpires = order.kind === 'boost' ? ts + config.boostDays * 24 * 60 * 60 * 1000 : null;
   // Listings never expire (like DexScreener). Only boosts get an expires_at and leave the Promoted strip when it passes.
+  // The NOT EXISTS guard makes the credit atomic: the same on-chain transaction can never pay two orders,
+  // even if two verify calls race each other.
   const res = await dbRun(`UPDATE orders SET status = ?, payment_chain = ?, tx_hash = ?, tx_from = ?, paid_at = ?, expires_at = ?, note = ?, updated_at = ?
-    WHERE id = ? AND status = 'awaiting_payment'`, nextStatus, chain, txHash, from, ts, boostExpires, note, ts, order.id);
+    WHERE id = ? AND status = 'awaiting_payment'
+      AND NOT EXISTS (SELECT 1 FROM orders o2 WHERE o2.tx_hash = ? AND o2.id != ?)`,
+  nextStatus, chain, txHash, from, ts, boostExpires, note, ts, order.id, txHash, order.id);
   const updated = await dbGet('SELECT * FROM orders WHERE id = ?', order.id);
+  if (!res?.rowsAffected) {
+    const other = await dbGet('SELECT id FROM orders WHERE tx_hash = ? AND id != ? LIMIT 1', txHash, order.id);
+    if (other) throw Object.assign(new Error('That transaction was already used for another order.'), { status: 409 });
+    if (updated && updated.tx_hash && updated.tx_hash !== txHash) {
+      throw Object.assign(new Error('This order was already paid with a different transaction.'), { status: 409 });
+    }
+    return updated;
+  }
   // Post the new paid listing / boost to the Telegram channel (fire and forget; never blocks crediting).
-  if (res?.rowsAffected && updated && updated.status !== 'awaiting_payment') {
+  if (updated && updated.status !== 'awaiting_payment') {
     notifyOrder(updated).catch(() => {});
   }
   return updated;
@@ -198,7 +236,21 @@ async function runSolanaSync() {
   const conn = solConnection();
   const mint = new PublicKey(USDC.solana);
   const destAta = getAssociatedTokenAddressSync(mint, new PublicKey(config.treasurySol)).toBase58();
-  const sigs = await conn.getSignaturesForAddress(new PublicKey(destAta), { limit: 60, commitment: 'confirmed' });
+  // Paginate newest → oldest until we pass the oldest pending order (5 min grace), capped at 500 signatures,
+  // so a burst of unrelated transfers cannot push a real payment out of the scan window.
+  const ata = new PublicKey(destAta);
+  const sigs = [];
+  let before;
+  for (let page = 0; page < 5; page++) {
+    const batch = await conn.getSignaturesForAddress(ata, { limit: 100, commitment: 'confirmed', ...(before ? { before } : {}) });
+    let reachedOld = false;
+    for (const s of batch) {
+      if (s.blockTime != null && s.blockTime * 1000 < earliest - 5 * 60_000) { reachedOld = true; continue; }
+      sigs.push(s);
+    }
+    if (reachedOld || batch.length < 100) break;
+    before = batch[batch.length - 1].signature;
+  }
 
   let fetched = 0;
   let credited = 0;
@@ -215,7 +267,7 @@ async function runSolanaSync() {
       fetched++;
       let tx;
       try {
-        tx = await conn.getParsedTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: 'confirmed' });
+        tx = await getSolanaTx(conn, s.signature);
       } catch { continue; } // RPC hiccup: try again next scan
       if (!tx) continue; // not available yet
       if (tx.meta?.err) { sigMemo.set(s.signature, null); continue; }

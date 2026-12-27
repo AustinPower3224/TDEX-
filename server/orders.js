@@ -192,8 +192,8 @@ export function registerOrders(app) {
     try {
       verified = await verifyPayment(o, txHash);
     } catch (e) {
-      // "not found yet" should be retried by the client; mismatches are final
-      const retry = /not found yet/i.test(e.message);
+      // "not found yet" / temporary RPC issues should be retried by the client; mismatches are final
+      const retry = /not found yet|try again in a moment/i.test(e.message);
       return reply.code(retry ? 409 : 400).send({ error: e.message, retry });
     }
 

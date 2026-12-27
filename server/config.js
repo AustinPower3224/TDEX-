@@ -12,6 +12,9 @@ export const config = {
   treasurySol: env('TREASURY_SOL', ''),
   baseRpc: env('BASE_RPC', 'https://mainnet.base.org'),
   solanaRpc: env('SOLANA_RPC', 'https://api.mainnet-beta.solana.com'),
+  // Highest Solana transaction version accepted when reading payments (mainnet produces v1+ transactions since 2026;
+  // web3.js rejects any version above this, so the scanner auto-bumps if the RPC reports an even newer one).
+  solanaTxVersion: Math.max(0, Math.trunc(Number(env('SOLANA_TX_VERSION', '1') || '1')) || 0),
   publicUrl: env('PUBLIC_URL', env('RENDER_EXTERNAL_URL', 'https://tdex.onrender.com')).replace(/\/+$/, ''),
   telegramBotToken: env('TELEGRAM_BOT_TOKEN', ''),
   telegramChatId: env('TELEGRAM_CHAT_ID', ''),

@@ -65,6 +65,7 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `TREASURY_EVM` | Wallet that receives USDC on Base |
 | `TREASURY_SOL` | Wallet that receives USDC on Solana |
 | `BASE_RPC` / `SOLANA_RPC` | Used to verify payments (use a paid RPC in production) |
+| `SOLANA_TX_VERSION` | Highest Solana transaction version the scanner accepts (default `1`; mainnet USDC transfers are version 1 transactions and web3.js rejects a lower limit). Auto-bumps if an even newer version appears on-chain |
 | `PAYMENTS_ENABLED` | `false` disables checkout |
 | `DATA_DIR` | Where the local `tdex.db` lives when Turso is not configured (default `./data`) |
 | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Turso database URL and token (required on ephemeral hosts like Render free) |
@@ -124,8 +125,8 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 1. `POST /api/orders` creates an order with `awaiting_payment` status and a unique amount (e.g. `45.004213` USDC = $45 + a micro-USDC offset that is unique among open orders). No login or wallet connection is required.
 2. The order page shows the treasury address, the exact amount, a copy button and (on Solana) a Solana Pay QR code (`solana:<treasury>?amount=45.004213&spl-token=<USDC mint>`). The buyer sends USDC from any wallet or exchange.
 3. The checkout page polls `POST /api/orders/:id/check`; the server scans the treasury's USDC token account (`TREASURY_SOL` for Solana) for confirmed transfers whose destination is the treasury ATA and whose total equals the order amount exactly, then credits the matching order. A background scan also runs every 20 s while the server is awake.
-4. Alternatively the buyer can paste the transaction signature (`/sent`); the server reads the transaction and verifies destination + exact amount. Amounts are never trusted from the client.
-5. A tx signature can be used for one order only (`orders.tx_hash` is unique), and transfers older than the order (beyond a 5-minute clock-skew grace) are ignored. On success the order becomes `planning`, or `approved` immediately when `AUTO_APPROVE=true`.
+4. Alternatively the buyer can paste the transaction signature (`/sent`); the server reads the transaction and verifies destination + exact amount. Amounts are never trusted from the client. Versioned Solana transactions (v0 and v1+, which Phantom and most current wallets produce) are parsed through `getSolanaTx()` in `server/payments.js`.
+5. A tx signature can be used for one order only (`orders.tx_hash` is unique and the credit UPDATE is atomic, so concurrent verify calls cannot double-credit), and transfers older than the order (beyond a 5-minute clock-skew grace) are rejected. On success the order becomes `planning`, or `approved` immediately when `AUTO_APPROVE=true`.
 
 Base (EVM) payments work the same way: `TREASURY_EVM` receives ERC-20 USDC `Transfer` logs and the order is matched by exact amount; the connected-wallet helpers (`/api/orders/:id/pay` + `web/wallet.js`) remain available for EVM/solana wallet-initiated payments.
 

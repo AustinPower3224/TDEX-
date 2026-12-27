@@ -73,6 +73,7 @@ app.get('/api/config', async () => ({
   },
   autoApprove: config.autoApprove,
   boostDays: config.boostDays,
+  solanaTxVersion: config.solanaTxVersion,
 }));
 
 // ---------- market ----------
