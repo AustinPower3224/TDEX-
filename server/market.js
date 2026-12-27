@@ -1,33 +1,89 @@
 import { chainById, chainByGecko } from './config.js';
+import { dbGet, dbRun } from './db.js';
 
 const GECKO = 'https://api.geckoterminal.com/api/v2';
+const DEX = 'https://api.dexscreener.com';
 const cache = new Map();
+const inflight = new Map();
 const TTL = 45_000;
-const STALE_FOR = 30 * 60_000;
+const STALE_FOR = 10 * 60_000;
+// last good values are kept in the database so a cold start (Render free spins down)
+// can still show data when the upstream API is rate limiting us
+const DB_STALE = 12 * 60 * 60_000;
+const BOARDS_TTL = 60_000;
+
+const loadPersisted = async (key) => {
+  try {
+    const row = await dbGet('SELECT value, stored_at FROM market_cache WHERE key = ?', key);
+    if (row && Date.now() - row.stored_at < DB_STALE) return JSON.parse(row.value);
+  } catch { /* the cache is best effort */ }
+  return null;
+};
+
+const persist = (key, value) => {
+  dbRun(`INSERT INTO market_cache (key, value, stored_at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, stored_at = excluded.stored_at`,
+  key, JSON.stringify(value), Date.now()).catch(() => {});
+};
+
+function refresh(key, ttl, fn) {
+  if (inflight.has(key)) return inflight.get(key);
+  const p = (async () => {
+    const value = await fn();
+    cache.set(key, { value, expires: Date.now() + ttl });
+    persist(key, value);
+    if (cache.size > 500) {
+      for (const [k, v] of cache) if (v.expires + STALE_FOR < Date.now()) cache.delete(k);
+    }
+    return value;
+  })().finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
 
 async function cached(key, ttl, fn) {
   const hit = cache.get(key);
-  if (hit && hit.expires > Date.now()) return hit.value;
+  if (hit) {
+    if (hit.expires > Date.now()) return hit.value;
+    // expired but still in memory: serve it now and refresh in the background
+    refresh(key, ttl, fn).catch(() => {});
+    return hit.value;
+  }
   try {
-    const value = await fn();
-    cache.set(key, { value, expires: Date.now() + ttl, staleUntil: Date.now() + STALE_FOR });
-    if (cache.size > 500) {
-      for (const [k, v] of cache) if ((v.staleUntil || 0) < Date.now()) cache.delete(k);
-    }
-    return value;
+    return await refresh(key, ttl, fn);
   } catch (e) {
-    // upstream rate limit or outage: serve the last known value if we have one
-    if (hit && (hit.staleUntil || 0) > Date.now()) return hit.value;
+    const stale = await loadPersisted(key);
+    if (stale !== null) return stale;
     throw e;
   }
 }
 
 async function gecko(path) {
-  const res = await fetch(GECKO + path, {
-    headers: { accept: 'application/json;version=20230302', 'user-agent': 'tdex/0.1' },
-  });
+  let res;
+  try {
+    res = await fetch(GECKO + path, {
+      headers: { accept: 'application/json;version=20230302', 'user-agent': 'tdex/0.1' },
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    throw Object.assign(new Error('Market data is temporarily unavailable. Try again shortly.'), { status: 503 });
+  }
   if (res.status === 404) return null;
-  if (!res.ok) throw Object.assign(new Error(res.status === 429 ? 'Market data is rate-limited right now. Try again in a minute.' : `GeckoTerminal ${res.status}`), { status: res.status === 429 ? 503 : 502 });
+  if (!res.ok) {
+    throw Object.assign(new Error(res.status === 429
+      ? 'Market data is rate-limited right now. Try again in a minute.'
+      : `Market data error (${res.status}).`), { status: res.status === 429 ? 503 : 502 });
+  }
+  return res.json();
+}
+
+// DexScreener's public API is the backup source when GeckoTerminal is rate-limiting us
+async function dex(path) {
+  const res = await fetch(DEX + path, {
+    headers: { accept: 'application/json', 'user-agent': 'tdex/0.1' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error(`DexScreener ${res.status}`);
   return res.json();
 }
 
@@ -63,13 +119,46 @@ function poolSummary(pool) {
   };
 }
 
+function dexPool(pair) {
+  if (!pair || !pair.pairAddress) return null;
+  const chain = chainById(pair.chainId);
+  if (!chain) return null;
+  return {
+    chain: chain.id,
+    address: pair.pairAddress,
+    name: `${pair.baseToken?.symbol || ''} / ${pair.quoteToken?.symbol || ''}`,
+    base: { address: pair.baseToken?.address || '', symbol: pair.baseToken?.symbol || '', name: pair.baseToken?.name || '' },
+    quote: { address: pair.quoteToken?.address || '', symbol: pair.quoteToken?.symbol || '', name: pair.quoteToken?.name || '' },
+    dex: pair.dexId || '',
+    price: num(pair.priceUsd),
+    priceQuote: num(pair.priceNative),
+    liquidity: num(pair.liquidity?.usd),
+    fdv: num(pair.fdv),
+    mcap: num(pair.marketCap),
+    volume: { h24: num(pair.volume?.h24) },
+    change: { h24: num(pair.priceChange?.h24) },
+    txns: { h24: { buys: pair.txns?.h24?.buys ?? 0, sells: pair.txns?.h24?.sells ?? 0 } },
+    createdAt: pair.pairCreatedAt ? new Date(pair.pairCreatedAt).toISOString() : null,
+  };
+}
+
+async function dexPoolsForToken(chain, tokenAddress) {
+  const json = await dex(`/latest/dex/tokens/${encodeURIComponent(tokenAddress)}`);
+  return (json?.pairs || []).map(dexPool).filter((p) => p && p.chain === chain.id);
+}
+
 /** All pools for a token on a chain, normalizing the token to the base side, deepest first. */
 export async function poolsForToken(chainId, tokenAddress) {
   const chain = networkOf(chainId);
   const key = `pools:${chainId}:${tokenAddress.toLowerCase()}`;
   return cached(key, TTL, async () => {
-    const json = await gecko(`/networks/${chain.gecko}/tokens/${encodeURIComponent(tokenAddress)}/pools?page=1`);
-    const pools = (json?.data || []).map(poolSummary).filter((p) => p.address);
+    let pools;
+    try {
+      const json = await gecko(`/networks/${chain.gecko}/tokens/${encodeURIComponent(tokenAddress)}/pools?page=1`);
+      pools = (json?.data || []).map(poolSummary).filter((p) => p.address);
+    } catch (e) {
+      try { pools = await dexPoolsForToken(chain, tokenAddress); } catch { throw e; }
+    }
     const wanted = tokenAddress.toLowerCase();
     for (const p of pools) {
       if (p.base.address.toLowerCase() !== wanted && p.quote.address.toLowerCase() === wanted) {
@@ -90,27 +179,66 @@ export async function poolForToken(chainId, tokenAddress) {
   return pools[0] || null;
 }
 
-const BOARDS_TTL = 60_000;
+async function dexBoard(chain, tab) {
+  const [boosts, profiles] = await Promise.allSettled([
+    dex('/token-boosts/latest/v1'),
+    dex('/token-profiles/latest/v1'),
+  ]);
+  const addrs = [], seen = new Set();
+  for (const r of [boosts, profiles]) {
+    if (r.status !== 'fulfilled' || !Array.isArray(r.value)) continue;
+    for (const t of r.value) {
+      if (t?.chainId === chain.id && t?.tokenAddress && !seen.has(t.tokenAddress)) {
+        seen.add(t.tokenAddress);
+        addrs.push(t.tokenAddress);
+      }
+    }
+  }
+  if (!addrs.length) throw new Error('No fallback tokens');
+  const json = await dex(`/latest/dex/tokens/${addrs.slice(0, 30).map(encodeURIComponent).join(',')}`);
+  const pools = (json?.pairs || []).map(dexPool).filter((p) => p && p.chain === chain.id);
+  // keep only the deepest pool per token so one project does not fill the board
+  const best = new Map();
+  for (const p of pools) {
+    const k = p.base.address.toLowerCase();
+    const cur = best.get(k);
+    if (!cur || (p.liquidity ?? 0) > (cur.liquidity ?? 0)) best.set(k, p);
+  }
+  const list = [...best.values()];
+  if (tab === 'new') {
+    return list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).slice(0, 20);
+  }
+  if (tab === 'gainers' || tab === 'losers') {
+    const tradeable = list.filter((p) => p.change.h24 !== null && (p.liquidity ?? 0) >= 1000);
+    tradeable.sort((a, b) => (tab === 'losers' ? a.change.h24 - b.change.h24 : b.change.h24 - a.change.h24));
+    return tradeable.slice(0, 20);
+  }
+  return list.sort((a, b) => (b.volume.h24 ?? 0) - (a.volume.h24 ?? 0)).slice(0, 20);
+}
 
 /** Home boards: trending, new, gainers, losers for a chain. */
 export async function boards(chainId, tab) {
   const chain = networkOf(chainId);
   const key = `board:${chainId}:${tab}`;
   return cached(key, BOARDS_TTL, async () => {
-    if (tab === 'trending') {
-      const json = await gecko(`/networks/${chain.gecko}/trending_pools?duration=24h&page=1`);
-      return (json?.data || []).slice(0, 20).map(poolSummary);
+    try {
+      if (tab === 'trending') {
+        const json = await gecko(`/networks/${chain.gecko}/trending_pools?duration=24h&page=1`);
+        return (json?.data || []).slice(0, 20).map(poolSummary);
+      }
+      if (tab === 'new') {
+        const json = await gecko(`/networks/${chain.gecko}/new_pools?page=1`);
+        return (json?.data || []).slice(0, 20).map(poolSummary);
+      }
+      // gainers / losers: take the top pools by volume and sort locally by 24h change
+      const p1 = await gecko(`/networks/${chain.gecko}/pools?sort=h24_volume_usd_desc&page=1`);
+      const pools = (p1?.data || []).map(poolSummary)
+        .filter((p) => p.change.h24 !== null && p.liquidity && p.liquidity >= 1000);
+      pools.sort((a, b) => (tab === 'losers' ? a.change.h24 - b.change.h24 : b.change.h24 - a.change.h24));
+      return pools.slice(0, 20);
+    } catch (e) {
+      try { return await dexBoard(chain, tab); } catch { throw e; }
     }
-    if (tab === 'new') {
-      const json = await gecko(`/networks/${chain.gecko}/new_pools?page=1`);
-      return (json?.data || []).slice(0, 20).map(poolSummary);
-    }
-    // gainers / losers: take the top pools by volume and sort locally by 24h change
-    const p1 = await gecko(`/networks/${chain.gecko}/pools?sort=h24_volume_usd_desc&page=1`);
-    const pools = (p1?.data || []).map(poolSummary)
-      .filter((p) => p.change.h24 !== null && p.liquidity && p.liquidity >= 1000);
-    pools.sort((a, b) => (tab === 'losers' ? a.change.h24 - b.change.h24 : b.change.h24 - a.change.h24));
-    return pools.slice(0, 20);
   });
 }
 
@@ -118,16 +246,31 @@ export async function poolByAddress(chainId, poolAddress) {
   const chain = networkOf(chainId);
   const key = `pooladdr:${chainId}:${poolAddress.toLowerCase()}`;
   return cached(key, TTL, async () => {
-    const json = await gecko(`/networks/${chain.gecko}/pools/${encodeURIComponent(poolAddress)}`);
-    return json?.data ? poolSummary(json.data) : null;
+    try {
+      const json = await gecko(`/networks/${chain.gecko}/pools/${encodeURIComponent(poolAddress)}`);
+      return json?.data ? poolSummary(json.data) : null;
+    } catch (e) {
+      try {
+        const json = await dex(`/latest/dex/pairs/${chain.id}/${encodeURIComponent(poolAddress)}`);
+        const list = json?.pairs || (json?.pair ? [json.pair] : []);
+        return list.map(dexPool).find(Boolean) || null;
+      } catch { throw e; }
+    }
   });
 }
 
 export async function searchPools(q) {
   const key = `search:${q.toLowerCase()}`;
   return cached(key, 60_000, async () => {
-    const json = await gecko(`/search/pools?query=${encodeURIComponent(q)}&page=1`);
-    return (json?.data || []).slice(0, 20).map(poolSummary).filter((p) => p.chain);
+    try {
+      const json = await gecko(`/search/pools?query=${encodeURIComponent(q)}&page=1`);
+      return (json?.data || []).slice(0, 20).map(poolSummary).filter((p) => p.chain);
+    } catch (e) {
+      try {
+        const json = await dex(`/latest/dex/search?q=${encodeURIComponent(q)}`);
+        return (json?.pairs || []).map(dexPool).filter((p) => p && p.chain).slice(0, 20);
+      } catch { throw e; }
+    }
   });
 }
 

@@ -86,6 +86,11 @@ const SCHEMA = [
     bytes BLOB NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS market_cache (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    stored_at INTEGER NOT NULL
+  )`,
 ];
 
 export async function initDb() {
