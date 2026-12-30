@@ -6,7 +6,7 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 
 ## Features
 
-- **Coin search & pages** — live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side, stale-while-limited).
+- **Coin search & pages** - live price, liquidity, volume, 24h change and a DexScreener chart, powered by the public GeckoTerminal API (cached server-side, stale-while-limited). When GeckoTerminal rate-limits, TDEX automatically falls back to DexScreener, and for Solana to the keyless Jupiter Tokens API (boards, new pairs, search, coin pages and coin info), so the app keeps working instead of showing a rate-limit error.
 - **DexScreener-style home** — tabs for Trending, New pairs, Gainers and Losers per chain, plus an "All pairs" table on each coin page and 8–15-second live refresh.
 - **Explore screener** (`/explore`) — a wider pool of new pairs and top-volume pairs with filters for age, liquidity, market cap, 24h volume, buys/sells ratio, socials, low-risk only and your watchlist, plus sorting.
 - **Promoted strip + real boost tracking** — approved paid listings appear permanently; boosts stay in the Promoted strip for `BOOST_DAYS` (default 7) days and then drop out (boosted coins first, aggregated by active boost total). Impressions and clicks are counted server-side per order, with CTR shown on the order page and admin table.

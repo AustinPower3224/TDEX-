@@ -3,6 +3,9 @@ import { dbGet, dbRun } from './db.js';
 
 const GECKO = 'https://api.geckoterminal.com/api/v2';
 const DEX = 'https://api.dexscreener.com';
+// Jupiter's keyless API is the last line of defence for Solana when GeckoTerminal and DexScreener rate-limit us.
+const JUP = 'https://lite-api.jup.ag';
+const JUP_GAP = 2_100; // keyless limit is 30 requests/minute and 0.5/second; queue requests to stay under it
 const cache = new Map();
 const inflight = new Map();
 const TTL = 45_000;
@@ -87,6 +90,125 @@ async function dex(path) {
   return res.json();
 }
 
+// Jupiter's keyless API allows 30 requests/minute (0.5/s). Every call goes through one queue so we never burst it.
+let jupQueue = Promise.resolve();
+let jupNextAt = 0;
+function jupSlot() {
+  const p = jupQueue.then(async () => {
+    const wait = jupNextAt - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    jupNextAt = Date.now() + JUP_GAP;
+  });
+  jupQueue = p.catch(() => {});
+  return p;
+}
+
+async function jup(path, { notFoundOk = false } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await jupSlot();
+    let res;
+    try {
+      res = await fetch(JUP + path, {
+        headers: { accept: 'application/json', 'user-agent': 'tdex/0.1' },
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      lastErr = new Error('Jupiter is unreachable.');
+      continue;
+    }
+    if (res.ok) return res.json();
+    if (res.status === 404 && notFoundOk) return null;
+    lastErr = new Error(`Jupiter error (${res.status}).`);
+    if (res.status !== 429) break;
+    jupNextAt = Date.now() + 4000; // back off harder when rate-limited
+  }
+  throw lastErr || new Error('Jupiter is unavailable.');
+}
+
+const WSOL = 'So11111111111111111111111111111111111111112';
+function jupPool(t) {
+  if (!t || !t.id) return null;
+  const s = t.stats24h || {};
+  const buyVol = num(s.buyVolume) ?? 0;
+  const sellVol = num(s.sellVolume) ?? 0;
+  const vol = buyVol + sellVol;
+  return {
+    chain: 'solana',
+    // Use the token mint as the address: it resolves on Jupiter (poolForToken) and on DexScreener, and keeps coin URLs canonical.
+    address: t.id,
+    name: `${t.symbol || ''} / SOL`,
+    base: { address: t.id, symbol: t.symbol || '', name: t.name || '' },
+    quote: { address: WSOL, symbol: 'SOL', name: 'Wrapped SOL' },
+    dex: t.launchpad || 'jupiter',
+    price: num(t.usdPrice),
+    priceQuote: null,
+    liquidity: num(t.liquidity),
+    fdv: num(t.fdv),
+    mcap: num(t.mcap),
+    volume: { h24: vol > 0 ? vol : null },
+    change: { h24: num(s.priceChange) },
+    txns: { h24: { buys: num(s.numBuys) ?? 0, sells: num(s.numSells) ?? 0 } },
+    createdAt: t.firstPool?.createdAt || t.createdAt || null,
+  };
+}
+
+/** Cached Jupiter token category: toptrending, toptraded, toporganicscore or recent. */
+function jupTokens(cat, limit = 50) {
+  const key = `jup:${cat}:${limit}`;
+  return cached(key, 60_000, async () => {
+    const path = cat === 'recent' ? '/tokens/v2/recent' : `/tokens/v2/${cat}/24h?limit=${limit}`;
+    const data = await jup(path, { notFoundOk: true });
+    if (!Array.isArray(data)) throw new Error('Jupiter returned no tokens.');
+    return data.map(jupPool).filter(Boolean);
+  });
+}
+
+async function jupSearch(q) {
+  const data = await jup(`/tokens/v2/search?query=${encodeURIComponent(q)}`, { notFoundOk: true });
+  const list = Array.isArray(data) ? data : (Array.isArray(data?.tokens) ? data.tokens : []);
+  return list.map(jupPool).filter(Boolean);
+}
+
+async function jupPoolsForToken(tokenAddress) {
+  const wanted = String(tokenAddress).toLowerCase();
+  const data = await jup(`/tokens/v2/search?query=${encodeURIComponent(tokenAddress)}`, { notFoundOk: true });
+  const list = Array.isArray(data) ? data : [];
+  const t = list.find((x) => String(x?.id || '').toLowerCase() === wanted);
+  return t ? [jupPool(t)].filter(Boolean) : [];
+}
+
+function dedupePools(list) {
+  const seen = new Set();
+  return list.filter((p) => {
+    if (!p || !p.base?.address) return false;
+    const k = `${p.chain}:${String(p.base.address).toLowerCase()}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+async function jupBoard(tab) {
+  if (tab === 'trending') return dedupePools(await jupTokens('toptrending', 20)).slice(0, 20);
+  if (tab === 'new') {
+    const recent = dedupePools(await jupTokens('recent', 30));
+    return recent.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).slice(0, 20);
+  }
+  const pools = dedupePools(await jupTokens('toptraded', 50))
+    .filter((p) => p.change.h24 !== null && (p.liquidity ?? 0) >= 1000);
+  pools.sort((a, b) => (tab === 'losers' ? a.change.h24 - b.change.h24 : b.change.h24 - a.change.h24));
+  return pools.slice(0, 20);
+}
+
+async function jupScreener(mode) {
+  const cats = mode === 'new' ? ['recent', 'toptraded'] : ['toptraded', 'toptrending', 'toporganicscore'];
+  const lists = await Promise.allSettled(cats.map((c) => jupTokens(c, c === 'recent' ? 30 : 50)));
+  const ok = lists.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (!ok.length) throw lists[0].reason || new Error('Jupiter returned no tokens.');
+  return dedupePools(ok.flat()).slice(0, 48);
+}
+
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
 
 export function networkOf(chainId) {
@@ -157,7 +279,13 @@ export async function poolsForToken(chainId, tokenAddress) {
       const json = await gecko(`/networks/${chain.gecko}/tokens/${encodeURIComponent(tokenAddress)}/pools?page=1`);
       pools = (json?.data || []).map(poolSummary).filter((p) => p.address);
     } catch (e) {
-      try { pools = await dexPoolsForToken(chain, tokenAddress); } catch { throw e; }
+      let fallback = null;
+      try { fallback = await dexPoolsForToken(chain, tokenAddress); } catch { /* try Jupiter next */ }
+      if ((!fallback || !fallback.length) && chain.id === 'solana') {
+        try { fallback = await jupPoolsForToken(tokenAddress); } catch { /* keep original error */ }
+      }
+      if (!fallback) throw e;
+      pools = fallback;
     }
     const wanted = tokenAddress.toLowerCase();
     for (const p of pools) {
@@ -237,6 +365,10 @@ export async function boards(chainId, tab) {
       pools.sort((a, b) => (tab === 'losers' ? a.change.h24 - b.change.h24 : b.change.h24 - a.change.h24));
       return pools.slice(0, 20);
     } catch (e) {
+      // Jupiter is the most reliable keyless source for Solana; DexScreener stays as the last resort.
+      if (chain.id === 'solana') {
+        try { return await jupBoard(tab); } catch { /* fall through */ }
+      }
       try { return await dexBoard(chain, tab); } catch { throw e; }
     }
   });
@@ -253,8 +385,16 @@ export async function poolByAddress(chainId, poolAddress) {
       try {
         const json = await dex(`/latest/dex/pairs/${chain.id}/${encodeURIComponent(poolAddress)}`);
         const list = json?.pairs || (json?.pair ? [json.pair] : []);
-        return list.map(dexPool).find(Boolean) || null;
-      } catch { throw e; }
+        const found = list.map(dexPool).find(Boolean) || null;
+        if (found) return found;
+      } catch { /* try Jupiter */ }
+      if (chain.id === 'solana') {
+        try {
+          const list = await jupPoolsForToken(poolAddress);
+          if (list[0]) return list[0];
+        } catch { /* keep the original error */ }
+      }
+      throw e;
     }
   });
 }
@@ -266,10 +406,15 @@ export async function searchPools(q) {
       const json = await gecko(`/search/pools?query=${encodeURIComponent(q)}&page=1`);
       return (json?.data || []).slice(0, 20).map(poolSummary).filter((p) => p.chain);
     } catch (e) {
-      try {
-        const json = await dex(`/latest/dex/search?q=${encodeURIComponent(q)}`);
-        return (json?.pairs || []).map(dexPool).filter((p) => p && p.chain).slice(0, 20);
-      } catch { throw e; }
+      const [d, j] = await Promise.allSettled([
+        dex(`/latest/dex/search?q=${encodeURIComponent(q)}`).then((json) => (json?.pairs || []).map(dexPool).filter((p) => p && p.chain)),
+        jupSearch(q),
+      ]);
+      const dexList = d.status === 'fulfilled' ? d.value : [];
+      const jupList = j.status === 'fulfilled' ? j.value : [];
+      const out = dedupePools([...dexList, ...jupList]).slice(0, 20);
+      if (!out.length) throw e;
+      return out;
     }
   });
 }
@@ -345,9 +490,14 @@ export async function screener(chainId, tab = 'new') {
         pools = pages.flatMap((p) => (p.status === 'fulfilled' ? (p.value?.data || []).map(poolSummary) : []));
       }
     } catch (e) {
-      try {
-        pools = await dexBoard(chain, mode === 'new' ? 'new' : 'trending');
-      } catch { throw e; }
+      if (chain.id === 'solana') {
+        try { pools = await jupScreener(mode); } catch { /* fall through */ }
+      }
+      if (!pools.length) {
+        try {
+          pools = await dexBoard(chain, mode === 'new' ? 'new' : 'trending');
+        } catch { throw e; }
+      }
     }
     const seen = new Set();
     pools = pools.filter((p) => {
@@ -371,16 +521,35 @@ export async function tokenInfo(chainId, tokenAddress) {
   const chain = networkOf(chainId);
   const key = `info:${chainId}:${tokenAddress.toLowerCase()}`;
   return cached(key, 300_000, async () => {
-    const json = await gecko(`/networks/${chain.gecko}/tokens/${encodeURIComponent(tokenAddress)}/info`);
-    const a = json?.data?.attributes;
-    if (!a) return null;
-    return {
-      description: a.description || '',
-      websites: (a.websites || []).filter(Boolean),
-      twitter: a.twitter || '',
-      telegram: a.telegram || '',
-      image: a.image_url || '',
-    };
+    try {
+      const json = await gecko(`/networks/${chain.gecko}/tokens/${encodeURIComponent(tokenAddress)}/info`);
+      const a = json?.data?.attributes;
+      if (a) {
+        return {
+          description: a.description || '',
+          websites: (a.websites || []).filter(Boolean),
+          twitter: a.twitter || '',
+          telegram: a.telegram || '',
+          image: a.image_url || '',
+        };
+      }
+    } catch { /* fall back to DexScreener */ }
+    try {
+      const json = await dex(`/latest/dex/tokens/${encodeURIComponent(tokenAddress)}`);
+      const pairs = (json?.pairs || []).filter((p) => p?.baseToken?.address?.toLowerCase() === tokenAddress.toLowerCase());
+      const info = pairs.map((p) => p.info).find((i) => i && (i.description || i.websites?.length || i.socials?.length || i.imageUrl));
+      if (!info) return null;
+      const social = (type) => (info.socials || []).find((s) => String(s.type || '').toLowerCase() === type)?.url || '';
+      return {
+        description: info.description || '',
+        websites: (info.websites || []).map((w) => w?.url).filter(Boolean),
+        twitter: social('twitter'),
+        telegram: social('telegram'),
+        image: info.imageUrl || '',
+      };
+    } catch {
+      return null;
+    }
   });
 }
 
