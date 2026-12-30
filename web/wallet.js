@@ -83,3 +83,42 @@ export async function pay(me, orderId, api) {
   return ask(async () => base58((await phantom().features['solana:signAndSendTransaction']
     .signAndSendTransaction({ account: who, transaction: bytes(r.transaction), chain: 'solana:mainnet' }))[0].signature));
 }
+
+async function solanaAccount(me) {
+  if (!installed('solana')) throw new Error('Open this page where Phantom is installed.');
+  if (!me || me.kind !== 'solana') throw new Error('Connect Phantom first.');
+  const who = await ask(() => account('solana'));
+  if (!who) throw new Error('No account found in your wallet.');
+  if (addressOf(who) !== me.address) throw new Error(`Switch Phantom to ${me.address}, the wallet you logged in with.`);
+  return who;
+}
+
+/** Sign and send a base64 transaction in Phantom; resolves with its base58 signature. */
+export async function sendSolana(me, transactionBase64) {
+  const who = await solanaAccount(me);
+  return ask(async () => base58((await phantom().features['solana:signAndSendTransaction']
+    .signAndSendTransaction({ account: who, transaction: bytes(transactionBase64), chain: 'solana:mainnet' }))[0].signature));
+}
+
+/**
+ * Sign a (possibly partially signed) base64 transaction in Phantom without sending it.
+ * Returns { transaction: base64 } when Phantom exposes signTransaction, else { signature } via signAndSendTransaction.
+ */
+export async function signSolanaTx(me, transactionBase64) {
+  const who = await solanaAccount(me);
+  const w = phantom();
+  const feature = w.features['solana:signTransaction'];
+  if (!feature) {
+    const signature = await ask(async () => base58((await w.features['solana:signAndSendTransaction']
+      .signAndSendTransaction({ account: who, transaction: bytes(transactionBase64), chain: 'solana:mainnet' }))[0].signature));
+    return { signature };
+  }
+  return ask(async () => {
+    const out = await feature.signTransaction({ account: who, transaction: bytes(transactionBase64), chain: 'solana:mainnet' });
+    const signed = out?.[0]?.signedTransaction;
+    if (!signed) throw new Error('Phantom did not return the signed transaction.');
+    let bin = '';
+    for (const b of signed) bin += String.fromCharCode(b);
+    return { transaction: btoa(bin) };
+  });
+}

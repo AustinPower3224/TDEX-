@@ -109,6 +109,33 @@ const SCHEMA = [
     value TEXT NOT NULL,
     stored_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS launches (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    wallet_address TEXT NOT NULL,
+    mint TEXT NOT NULL UNIQUE,
+    mint_secret TEXT,
+    name TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    image_name TEXT,
+    website TEXT NOT NULL DEFAULT '',
+    twitter TEXT NOT NULL DEFAULT '',
+    telegram TEXT NOT NULL DEFAULT '',
+    dev_buy_lamports INTEGER NOT NULL DEFAULT 0,
+    commission_lamports INTEGER NOT NULL,
+    commission_eur REAL NOT NULL,
+    sol_eur REAL NOT NULL,
+    pay_tx TEXT UNIQUE,
+    create_tx TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'draft',
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    paid_at INTEGER,
+    submitted_at INTEGER,
+    confirmed_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_launches_status ON launches(status, created_at)`,
 ];
 
 // Columns added after the first release; safe to run on every boot (errors ignored when they already exist).

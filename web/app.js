@@ -244,8 +244,9 @@ const ICON = {
 const NAV = [
   ['/', 'Home'],
   ['/explore', 'Explore'],
+  ['/launch', 'Launch'],
   ['/portfolio', 'Portfolio'],
-  ['/list', 'Create'],
+  ['/list', 'List'],
   ['/stats', 'Stats'],
   ['/how', 'About'],
 ];
@@ -1330,6 +1331,241 @@ function listPage() {
     h('p', { class: 'soft small' }, `We keep ${cfg.cut}% to run the site and reviews. The rest is ad budget. Payments are checked on-chain and listings are approved automatically once the USDC arrives.`)));
 }
 
+// ---------- launch (create a memecoin on pump.fun) ----------
+const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result));
+  r.onerror = () => reject(new Error('Could not read the image.'));
+  r.readAsDataURL(blob);
+});
+const launchSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const launchImg = (l, cls = 'logo') => (l.image ? h('img', { class: cls, src: l.image, alt: '' }) : coinAv(l.symbol));
+
+function launchHead() {
+  return h('div', { class: 'page-head' },
+    h('span', { class: 'eyebrow' }, 'Launch'),
+    h('h1', null, 'Create a memecoin.', h('br'), h('span', { class: 'grad' }, 'Right from TDEX.')),
+    h('p', { class: 'lead' }, `Launch on pump.fun with your Phantom wallet. Your wallet pays Solana's network + account rent (≈ ${cfg.launch.estRentSol} SOL) and a €${cfg.launch.feeEur} launch fee to TDEX. No custody: you sign every transaction.`));
+}
+
+function launchCard(l) {
+  return h('a', { class: 'launch-card', href: `/launch/${l.id}`, onclick: (e) => { e.preventDefault(); go(`/launch/${l.id}`); } },
+    launchImg(l),
+    h('div', { style: { minWidth: 0 } },
+      h('b', null, `$${l.symbol}`),
+      h('small', { class: 'launch-name' }, l.name),
+      h('small', { class: 'mono' }, short(l.mint))));
+}
+
+async function launchPage(id) {
+  document.title = `Launch a coin — ${cfg.site}`;
+  if (!cfg.launch?.enabled) {
+    return app.replaceChildren(launchHead(), h('div', { class: 'card' }, h('p', { class: 'note' }, 'Launches are not available right now.')));
+  }
+  if (id) return launchStatusPage(id, new URLSearchParams(location.search).get('go') === '1');
+
+  const name = h('input', { name: 'name', required: true, maxlength: 32, placeholder: 'e.g. Dolphin Coin', autocomplete: 'off' });
+  const symbol = h('input', { name: 'symbol', required: true, maxlength: 10, placeholder: 'e.g. DOLPH', autocomplete: 'off', spellcheck: false });
+  const desc = h('textarea', { name: 'description', rows: 3, maxlength: 500, placeholder: 'What is this coin about? (optional)' });
+  const imageInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+  const website = h('input', { name: 'website', type: 'url', placeholder: 'https://' });
+  const twitter = h('input', { name: 'twitter', type: 'url', placeholder: 'https://x.com/…' });
+  const telegram = h('input', { name: 'telegram', type: 'url', placeholder: 'https://t.me/…' });
+  const devBuy = h('input', { name: 'devBuySol', type: 'number', min: 0, max: cfg.launch.maxDevBuySol, step: 0.05, value: '0' });
+  const fee = h('p', { class: 'fee-line' }, 'Loading live SOL price…');
+  const err = h('p', { class: 'error' });
+  const submit = h('button', { class: 'btn primary', type: 'submit' }, `Launch coin — €${cfg.launch.feeEur} fee`);
+
+  const recent = h('div');
+  api('/launches').then(({ launches }) => {
+    if (launches.length) {
+      recent.replaceChildren(
+        h('div', { class: 'section-label' }, 'Recently launched on TDEX'),
+        h('div', { class: 'launch-grid' }, launches.map(launchCard)));
+    }
+  }).catch(() => {});
+
+  if (!me || me.kind !== 'solana') {
+    const connect = h('button', { class: 'btn primary', onclick: async () => {
+      err.textContent = ''; connect.disabled = true;
+      try { me = await wallet.login('solana', api); drawHeader(); go('/launch'); }
+      catch (e) { err.textContent = e.message; connect.disabled = false; }
+    } }, me ? 'Switch to Phantom' : 'Connect Phantom');
+    return app.replaceChildren(launchHead(),
+      h('div', { class: 'card launch-connect' },
+        h('p', null, me ? 'You are logged in with MetaMask. Launching a coin needs a Solana wallet (Phantom).' : 'Connect your Phantom wallet to launch a coin. Logging in is free — you only sign a message.'),
+        connect, err),
+      recent);
+  }
+
+  let quote = null;
+  const paintFee = () => {
+    if (!quote) return;
+    const dev = Math.max(0, Number(devBuy.value) || 0);
+    const total = quote.commissionSol + cfg.launch.estRentSol + dev;
+    fee.replaceChildren(
+      h('b', null, `Launch fee €${cfg.launch.feeEur} ≈ ${quote.commissionSol.toFixed(4)} SOL`), ` (SOL ≈ €${quote.solEur.toFixed(2)})`,
+      h('br'),
+      `Network + rent ≈ ${cfg.launch.estRentSol} SOL`, dev > 0 ? ` · dev buy ${dev} SOL (stays in your tokens)` : ' · dev buy 0 SOL',
+      h('br'),
+      h('b', null, `Have ≈ ${total.toFixed(4)} SOL in your wallet`), ' plus a little extra for network fees.');
+  };
+  api('/launch/quote').then((q) => { quote = q; paintFee(); }).catch((e) => { fee.textContent = e.message; });
+  devBuy.addEventListener('input', paintFee);
+
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = '';
+    if (!quote) { err.textContent = 'Still loading the live fee, try again in a second.'; return; }
+    submit.disabled = true; submit.textContent = 'Preparing…';
+    try {
+      let image;
+      if (imageInput.files[0]) image = await blobToDataUrl(await shrinkImage(imageInput.files[0], 512, 512, 0.9));
+      const created = await api('/launch', {
+        name: name.value, symbol: symbol.value, description: desc.value,
+        website: website.value, twitter: twitter.value, telegram: telegram.value,
+        devBuySol: Number(devBuy.value) || 0, image,
+      });
+      go(`/launch/${created.id}?go=1`);
+    } catch (x) { err.textContent = x.message; submit.disabled = false; submit.textContent = `Launch coin — €${cfg.launch.feeEur} fee`; }
+  } },
+  h('label', null, 'Name', name),
+  h('label', null, 'Ticker', symbol),
+  h('label', null, 'Description (optional)', desc),
+  h('label', null, 'Image (optional, PNG/JPG/WebP — square looks best)', imageInput),
+  h('label', null, 'Website (optional)', website),
+  h('label', null, 'X / Twitter (optional)', twitter),
+  h('label', null, 'Telegram (optional)', telegram),
+  h('label', null, `Dev buy in SOL (optional, 0–${cfg.launch.maxDevBuySol})`, devBuy),
+  fee, err,
+  h('div', { style: { marginTop: '16px' } }, submit));
+
+  app.replaceChildren(launchHead(),
+    h('div', { class: 'card' }, form),
+    h('p', { class: 'note' }, `The €${cfg.launch.feeEur} launch fee is a non-refundable service fee paid in SOL to the TDEX wallet. The coin itself is created and owned by your wallet on pump.fun; supply, decimals and the bonding curve are set by pump. Coins launched here appear in pump.fun and on DexScreener once indexed.`),
+    recent);
+}
+
+async function launchStatusPage(id, auto) {
+  app.replaceChildren(launchHead(), h('p', { class: 'soft' }, 'Loading launch…'));
+  let launch;
+  try { launch = await api(`/launch/${id}`); }
+  catch (e) { app.replaceChildren(launchHead(), h('p', { class: 'bad' }, e.message)); return; }
+  let timer = null, busy = false, errMsg = '', stepMsg = '';
+  const stopPolling = () => { if (timer) { clearInterval(timer); timer = null; } };
+  cleanup = () => stopPolling();
+  const box = h('div');
+
+  const steps = () => {
+    const done = (n) => {
+      const s = launch.status;
+      if (s === 'confirmed') return true;
+      if (n === 1) return s !== 'draft';
+      if (n === 2) return s === 'submitted';
+      return false;
+    };
+    const labels = [
+      ['Pay the launch fee', `€${launch.feeEur} ≈ ${launch.commissionSol.toFixed(4)} SOL${launch.paidAt ? ' · paid' : ''}`],
+      ['Create the coin', `Solana network + rent paid by your wallet${launch.devBuySol > 0 ? ` · dev buy ${launch.devBuySol} SOL` : ''}`],
+      ['Confirmed on Solana', launch.status === 'confirmed' ? 'Your coin is live' : 'usually a few seconds'],
+    ];
+    const s = launch.status;
+    const current = s === 'draft' ? 0 : (s === 'confirmed' ? -1 : (s === 'submitted' ? 2 : 1));
+    return h('ol', { class: 'launch-steps' }, labels.map(([title, sub], i) => h('li', { class: done(i + 1) ? 'done' : (i === current ? 'now' : '') },
+      h('b', null, title), h('small', null, sub))));
+  };
+
+  const paint = () => {
+    const s = launch.status;
+    const actions = [];
+    if (launch.owner) {
+      if (s === 'draft') actions.push(h('button', { class: 'btn primary', disabled: busy || !!(stepMsg), onclick: run }, busy || stepMsg ? 'Paying…' : `Pay launch fee (${launch.commissionSol.toFixed(4)} SOL)`));
+      if (s === 'paid' || s === 'failed') actions.push(h('button', { class: 'btn primary', disabled: busy || !!(stepMsg), onclick: run }, busy || stepMsg ? 'Working…' : (s === 'failed' ? 'Try creating the coin again' : 'Create the coin in Phantom')));
+    }
+    if (s === 'confirmed') {
+      actions.push(
+        h('a', { class: 'btn primary', href: launch.pumpUrl, target: '_blank', rel: 'noopener' }, 'View on pump.fun'),
+        h('a', { class: 'btn quiet', href: launch.dexscreenerUrl, target: '_blank', rel: 'noopener' }, 'DexScreener'),
+        h('a', { class: 'btn quiet', href: `${launch.explorer}/account/${launch.mint}`, target: '_blank', rel: 'noopener' }, 'Solscan'),
+        h('a', { class: 'btn quiet', href: `/solana/${launch.mint}`, onclick: (e) => { e.preventDefault(); go(`/solana/${launch.mint}`); } }, 'Open in TDEX'));
+    }
+    let statusText = '';
+    if (s === 'draft' && !launch.owner) statusText = 'Waiting for the creator to pay the launch fee.';
+    if (s === 'submitted') statusText = 'Sent to Solana — waiting for confirmation…';
+    if (s === 'paid' && !busy && launch.owner) statusText = 'Fee received. Confirm the creation transaction in Phantom.';
+    if (s === 'failed' && !busy) statusText = 'The last attempt did not land. Your launch fee is paid, so you can try again without paying it twice.';
+    if (s === 'confirmed') statusText = 'Your coin is live on Solana and trading on pump.fun.';
+    box.replaceChildren(h('div', { class: 'card launch-status' },
+      h('div', { class: 'row launch-status-head' },
+        launchImg(launch, 'logo launch-logo'),
+        h('div', { style: { minWidth: 0 } },
+          h('b', null, `$${launch.symbol}`), ' ', h('span', { class: 'soft' }, launch.name),
+          h('div', { class: 'soft small' }, launch.description || ''),
+          h('div', { class: 'mono soft small' }, `Mint: ${launch.mint}`))),
+      steps(),
+      stepMsg ? h('p', { class: 'launch-step-msg' }, stepMsg) : null,
+      statusText ? h('p', { class: 'note' }, statusText) : null,
+      (launch.error && !busy) ? h('p', { class: 'launch-err' }, launch.error) : null,
+      (errMsg && !busy) ? h('p', { class: 'error' }, errMsg) : null,
+      actions.length ? h('div', { class: 'row launch-links' }, actions) : null,
+      s === 'confirmed' && launch.createTx ? h('p', { class: 'soft small mono launch-tx' }, `Tx: ${launch.createTx}`) : null));
+  };
+
+  const refresh = async () => {
+    try {
+      const fresh = await api(`/launch/${id}`);
+      if (fresh.status !== launch.status || fresh.error !== launch.error || fresh.createTx !== launch.createTx || fresh.confirmedAt !== launch.confirmedAt) {
+        launch = fresh; paint();
+      }
+      if (launch.status !== 'submitted') stopPolling();
+    } catch { /* keep polling */ }
+  };
+  const startPolling = () => { if (!timer) timer = setInterval(refresh, 2500); };
+
+  const run = async () => {
+    if (busy) return;
+    busy = true; errMsg = ''; stepMsg = ''; paint();
+    try {
+      if (launch.status === 'draft') {
+        stepMsg = 'Confirm the launch-fee payment in Phantom…'; paint();
+        const p = await api(`/launch/${id}/pay-tx`, {});
+        if (!p.paid) {
+          const sig = await wallet.sendSolana(me, p.transaction);
+          stepMsg = 'Waiting for the payment to land on Solana…'; paint();
+          let ok = false, lastErr;
+          for (let i = 0; i < 10; i++) {
+            try { launch = await api(`/launch/${id}/pay`, { signature: sig }); ok = true; break; }
+            catch (e) { lastErr = e; if (!/not found yet/i.test(e.message)) break; await launchSleep(1500); }
+          }
+          if (!ok) throw lastErr || new Error('Payment not confirmed yet. Reload in a moment.');
+        } else {
+          launch = await api(`/launch/${id}`);
+        }
+      }
+      if (launch.status === 'paid' || launch.status === 'failed') {
+        stepMsg = 'Building your pump.fun transaction…'; paint();
+        const built = await api(`/launch/${id}/build`, {});
+        stepMsg = 'Confirm in Phantom to create the coin…'; paint();
+        const signed = await wallet.signSolanaTx(me, built.transaction);
+        stepMsg = 'Sending to Solana and confirming…'; paint();
+        launch = await api(`/launch/${id}/submit`, signed);
+      }
+    } catch (e) {
+      errMsg = e.message;
+      try { launch = await api(`/launch/${id}`); } catch { /* keep the last state */ }
+    }
+    busy = false; stepMsg = ''; paint();
+    if (launch.status === 'submitted') startPolling();
+  };
+
+  app.replaceChildren(launchHead(), box);
+  paint();
+  if (launch.status === 'submitted') startPolling();
+  if (auto && launch.owner && !busy) {
+    history.replaceState(null, '', `/launch/${id}`);
+    if (launch.status === 'draft' || launch.status === 'paid') run();
+  }
+}
+
 // ---------- order ----------
 const STEPS = [['awaiting_payment', 'Payment'], ['planning', 'Planning'], ['review', 'Review'], ['approved', 'Approved'], ['started', 'Ads started'], ['live', 'Ads running'], ['done', 'Finished']];
 async function orderPage(id) {
@@ -1664,6 +1900,7 @@ async function route() {
   if (a === 'portfolio') return portfolioPage();
   if (a === 'stats') return statsPage();
   if (a === 'login') return loginPage();
+  if (a === 'launch') return launchPage(b);
   if (a === 'list') return listPage();
   if (a === 'account') return accountPage();
   if (a === 'how') return howPage();

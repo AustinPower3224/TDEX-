@@ -16,13 +16,13 @@ const ERC20_ABI = parseAbi([
 ]);
 
 const baseClient = () => createPublicClient({ chain: base, transport: http(config.baseRpc) });
-const solConnection = () => new Connection(config.solanaRpc, 'confirmed');
+export const solConnection = () => new Connection(config.solanaRpc, 'confirmed');
 
 // Fetch a parsed Solana transaction across message versions. Mainnet now produces version 1 transactions
 // (and will produce newer ones); web3.js v1 throws "Transaction version (N) is not supported" whenever the
 // requested maxSupportedTransactionVersion is lower than the tx's version, so ask for the configured
 // version and bump it automatically when the RPC tells us a newer one exists on-chain.
-async function getSolanaTx(conn, signature) {
+export async function getSolanaTx(conn, signature) {
   let version = config.solanaTxVersion;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {

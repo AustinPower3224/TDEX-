@@ -8,6 +8,7 @@ import { config, chains } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { registerCommunity } from './community.js';
+import { registerLaunch } from './launch.js';
 import { syncSolanaPayments } from './payments.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards, screener } from './market.js';
 import { safetyFor, safetyBatch } from './safety.js';
@@ -74,6 +75,12 @@ app.get('/api/config', async () => ({
   autoApprove: config.autoApprove,
   boostDays: config.boostDays,
   solanaTxVersion: config.solanaTxVersion,
+  launch: {
+    enabled: config.launchEnabled,
+    feeEur: config.launchFeeEur,
+    estRentSol: config.launchEstRentSol,
+    maxDevBuySol: config.launchMaxDevBuySol,
+  },
 }));
 
 // ---------- market ----------
@@ -255,6 +262,7 @@ app.get('/api/check', async (req) => {
 registerAuth(app);
 registerOrders(app);
 registerCommunity(app);
+registerLaunch(app);
 registerAdmin(app);
 registerPublicApi(app);
 
@@ -322,6 +330,7 @@ app.get('/index.html', (req, reply) => reply.redirect('/', 301));
 app.get('/portfolio', sendPage);
 app.get('/explore', sendPage);
 app.get('/list', sendPage);
+app.get('/launch', sendPage);
 app.get('/stats', sendPage);
 app.get('/how', sendPage);
 

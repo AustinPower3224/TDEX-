@@ -18,6 +18,7 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - **Buy links, share buttons, copy CA** — Jupiter/Raydium (Solana), Uniswap/Aerodrome (Base), PancakeSwap (BNB), Trader Joe (Avalanche), Uniswap (Ethereum/Arbitrum/Polygon) plus X/Telegram share and copy-address/link buttons.
 - **Wallet-less checkout** — no login or wallet connection to pay. Creating a listing returns a Solana (or Base) USDC address plus the exact amount due (e.g. `45.004213` USDC) and a QR code; the buyer sends from any wallet or exchange.
 - **Paid listings** — $45 adds a coin's story and links. Listings are permanent once paid (like DexScreener): they are never expired or auto-removed. 15% platform fee, 85% ad budget.
+- **Memecoin launcher (`/launch`)** — create a coin on pump.fun straight from TDEX with Phantom. The creator's wallet pays Solana's network fee + account rent (~0.015 SOL) and a launch fee (default **€1.50**, converted live to SOL at the SOL/EUR rate and sent to `TREASURY_SOL`), plus an optional dev buy. TDEX builds the pump.fun `create_v2` (+ buy) transaction server-side, pre-signs it with a one-time mint keypair and the user signs in Phantom — non-custodial. Coin image + metadata are stored in the database and served publicly at `/m/:code`; confirmed launches are listed on `/launch` with links to pump.fun, DexScreener, Solscan and the TDEX coin page.
 - **Automatic on-chain detection** — the server watches the treasury USDC account and matches incoming transfers by exact amount, or verifies a pasted transaction signature. A transaction pays at most one order, and orders are credited only after the transfer is confirmed on-chain.
 - **Optional wallet login** — MetaMask (EVM) and Phantom (Solana) can still log in to keep an account's orders together. Sign a nonce, get a session cookie. Never asks for keys. Guest orders are accessed through their private order link.
 - **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor). Each boost runs for `BOOST_DAYS` (default 7) days from payment — or can be ended early from `/admin` — then leaves the Promoted strip while the listing stays. Boosts can be bought from the coin page or the order page, as a guest, and each boost is tracked separately.
@@ -63,7 +64,7 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `SESSION_SECRET` | Reserved for signing; set a long random value in production |
 | `ADMIN_KEY` | Key for `/api/admin/*` (`x-admin-key` header) |
 | `TREASURY_EVM` | Wallet that receives USDC on Base |
-| `TREASURY_SOL` | Wallet that receives USDC on Solana |
+| `TREASURY_SOL` | Wallet that receives USDC on Solana and launch fees (SOL) from `/launch` |
 | `BASE_RPC` / `SOLANA_RPC` | Used to verify payments (use a paid RPC in production) |
 | `SOLANA_TX_VERSION` | Highest Solana transaction version the scanner accepts (default `1`; mainnet USDC transfers are version 1 transactions and web3.js rejects a lower limit). Auto-bumps if an even newer version appears on-chain |
 | `PAYMENTS_ENABLED` | `false` disables checkout |
@@ -71,6 +72,11 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Turso database URL and token (required on ephemeral hosts like Render free) |
 | `INFO_PRICE` / `BOOSTS` / `CUT_PERCENT` | Pricing: default $45 listing, 22.5/45/90/225/450 boosts, 15% platform cut |
 | `BOOST_DAYS` | How many days a paid boost stays in the Promoted strip (default `7`). Listings never expire |
+| `LAUNCH_ENABLED` | `false` disables the pump.fun launcher (also requires `TREASURY_SOL`) |
+| `LAUNCH_FEE_EUR` | Launch fee per coin in EUR, paid in SOL to `TREASURY_SOL` (default `1.5`) |
+| `LAUNCH_MAX_DEV_BUY_SOL` | Max optional creator dev buy per launch in SOL (default `10`) |
+| `LAUNCH_EST_RENT_SOL` | Rent + network estimate shown in the UI (default `0.015`; the real cost is whatever Solana charges in the create tx) |
+| `LAUNCH_PRIORITY_FEE_MICRO_LAMPORTS` | Priority fee for the creation tx in micro-lamports per CU (default `1000000`; dropped automatically when the tx would exceed 1232 bytes) |
 | `PUBLIC_URL` | Public origin used in canonical/OG tags, badge, Telegram posts and the sitemap (defaults to `RENDER_EXTERNAL_URL`, then `https://tdex.onrender.com`) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Bot token and target chat/channel id (e.g. `-1001234567890` or `@channelname`) for auto-posting paid listings and boosts. Leave empty to disable |
 
@@ -96,7 +102,16 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | POST | `/api/community-requests/:id/images/:kind` | — | Optional `logo` (≤1 MB) or `banner` (≤3 MB) for a pending request |
 | GET | `/api/stats` | — | Paid listings, boosts, USDC volume, ad budget, impressions and clicks |
 | POST | `/api/track/impression` / `/api/track/click` | — | `{ ids: [...] }` increments tracking on paid orders (bots ignored) |
-| GET | `/go/:orderId` | — | Counts a click on the order, then 302 to the coin page (used in Telegram posts) |
+| GET | `/go/:orderId` | – | Counts a click on the order, then 302 to the coin page (used in Telegram posts) |
+| GET | `/api/launch/quote` | – | Memecoin launch fee: `feeEur`, live `solEur`, `commissionLamports`/`commissionSol`, `estRentSol`, `maxDevBuySol` |
+| GET | `/api/launches` | – | Last 24 confirmed launches (`id`, `mint`, `name`, `symbol`, `image`, links) |
+| POST | `/api/launch` | Solana session | Create a launch (`name`, `symbol`, `description`, optional data-URL `image`, `website`, `twitter`, `telegram`, `devBuySol`) → `draft` launch + mint |
+| GET | `/api/launch/:id` | – (adds `owner`) | Launch status: `draft` → `paid` → `submitted` → `confirmed` / `failed`, mint, fee, txs |
+| POST | `/api/launch/:id/pay-tx` | owner | Unsigned SOL transfer of the launch fee to `TREASURY_SOL` |
+| POST | `/api/launch/:id/pay` | owner | Verify the fee transfer on-chain (`signature`) and mark the launch `paid` |
+| POST | `/api/launch/:id/build` | owner | Build the pump.fun `create_v2` (+ dev buy) v0 transaction, pre-signed by the mint keypair |
+| POST | `/api/launch/:id/submit` | owner | Broadcast the signed creation transaction (`transaction` base64) or record its `signature` |
+| GET | `/m/:code` | – | Public pump.fun metadata JSON for the coin (image, name, symbol, socials) |
 | GET | `/api/check?chain=&address=` | — | Validate a coin address before listing |
 | GET | `/og/default.png`, `/og/:chain/:address.png` | — | Generated 1200×630 social preview image for the site or a coin |
 | GET | `/badge/:chain/:address.svg` | — | Embeddable "Paid listing on TDEX" badge |
@@ -132,6 +147,17 @@ Base (EVM) payments work the same way: `TREASURY_EVM` receives ERC-20 USDC `Tran
 
 Refunds are still manual: send USDC back and mark the order refunded from `/admin`.
 
+## Memecoin launcher (pump.fun)
+
+The launcher lets any Phantom wallet create a pump.fun coin from `/launch`. The creator pays for everything; TDEX only earns the launch fee.
+
+1. Connect Phantom (wallet login, free) and fill in name (`≤32`), ticker (`2–10` A–Z/0–9), description, optional image (PNG/JPEG/WebP, resized to 512×512 WebP in the browser), socials and an optional dev buy. `POST /api/launch` validates everything, stores the image and metadata in the database and reserves a fresh mint keypair. The fee is quoted in SOL from the live SOL/EUR rate.
+2. **Fee:** `POST /api/launch/:id/pay-tx` returns a SOL transfer of the launch fee (default €1.50 ≈ 0.027 SOL) to `TREASURY_SOL`; the user signs and sends it in Phantom. `POST /api/launch/:id/pay` verifies the transfer on-chain (from = launch wallet, to = treasury, amount ≥ fee, not older than the launch, not reused by another launch) and marks the launch `paid`.
+3. **Create:** `POST /api/launch/:id/build` builds a v0 transaction with `ComputeBudget` + pump.fun `create_v2` (`@pump-fun/pump-sdk`), or `create_v2` + buy when a dev buy is set. The one-time mint keypair pre-signs it; the user signs in Phantom (`solana:signTransaction`, falling back to `solana:signAndSendTransaction`) and `POST /api/launch/:id/submit` broadcasts it (`sendRawTransaction` with preflight) and records the signature. If the broadcast is rejected nothing is created and the launch stays `paid` so the user can retry without paying the fee again; a submitted tx that fails or is dropped is marked `failed` and can also be retried.
+4. The launch page polls `GET /api/launch/:id`; when the signature confirms the launch becomes `confirmed` (mint keypair deleted) and links to pump.fun, DexScreener, Solscan and `/solana/:mint`. The metadata JSON (including the token-2022 mint) is public at `GET /m/:code`, so pump.fun and explorers can resolve the name, ticker, image and socials.
+
+The launch fee is a non-refundable service fee: rent and network fees are paid directly by the creator's wallet in the creation transaction; the fee transaction is separate so the create+buy transaction stays under Solana's 1232-byte limit.
+
 ## Admin
 
 Open http://localhost:3000/admin, paste `ADMIN_KEY`, and manage orders from the table: Approve / Reject while planning, Start ads / Finish after approval, End boost for an active boost, Mark refunded after a decline. Below the orders table, "Community requests" lists takeover / edit proposals — Approve live applies the proposed info to the listing right away, Reject leaves it untouched. Notes on reject/refund are optional.
@@ -154,7 +180,7 @@ Actions: `approve` (planning/review → approved), `start` (approved → live), 
 server/
   index.js      Fastify app, routes, CSP, SEO/OG injection, tracking, static serving
   config.js     env + chains + USDC addresses + prices
-  db.js         libSQL client + schema (nonces, sessions, orders, community_requests, uploads, market_cache) + column migrations
+  db.js         libSQL client + schema (nonces, sessions, orders, community_requests, uploads, market_cache, launches) + column migrations
   auth.js       nonce login (EVM + Solana), sessions
   market.js     GeckoTerminal / DexScreener proxy with cache, trades, screener
   safety.js     RugCheck + GoPlus token risk scoring with memory/DB cache
@@ -163,12 +189,13 @@ server/
   og.js         per-route meta tags, OG PNG renderer (Resvg), SVG badge, robots.txt, sitemap
   telegram.js   optional bot auto-post for paid listings and boosts
   payments.js   build + verify USDC payments, background Solana watcher
+  launch.js     pump.fun memecoin launcher: fee quote (live SOL/EUR), fee verification, create tx build/broadcast, public metadata
   orders.js     orders, admin actions, public API
   community.js  community takeover / edit requests + admin review
   assets/       SpaceGrotesk.ttf (font for OG images)
 web/
   index.html    app shell with <!--SEO--><!--/SEO--> marker for server-injected meta
-  app.js        tiny router + pages (home, explore screener, coin, portfolio, list, order, stats…)
+  app.js        tiny router + pages (home, explore screener, coin, portfolio, launch, list, order, stats…)
   wallet.js     MetaMask / Phantom glue
   styles.css
 ```

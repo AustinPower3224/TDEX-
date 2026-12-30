@@ -21,6 +21,10 @@ services:
         value: "true"
       - key: TREASURY_SOL
         value: EQwFBoXc5ztAtqVLh5yTS9ELWKfTXyUwqUR4GFDp6cNC
+      - key: LAUNCH_ENABLED
+        value: "true"
+      - key: LAUNCH_FEE_EUR
+        value: "1.5"
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_CHAT_ID

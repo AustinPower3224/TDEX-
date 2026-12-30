@@ -30,6 +30,12 @@ export const config = {
   cutPercent: Number(env('CUT_PERCENT', 15)),
   // Listings are permanent once paid. Boosts only stay in the Promoted strip for this many days.
   boostDays: Math.max(1, Number(env('BOOST_DAYS', 7)) || 7),
+  // Memecoin launcher (pump.fun): the creator pays Solana rent + network in their own tx and a EUR launch fee to TREASURY_SOL.
+  launchEnabled: env('LAUNCH_ENABLED', 'true') !== 'false' && Boolean(env('TREASURY_SOL', '')),
+  launchFeeEur: Math.max(0, Number(env('LAUNCH_FEE_EUR', '1.5')) || 0),
+  launchMaxDevBuySol: Math.max(0, Number(env('LAUNCH_MAX_DEV_BUY_SOL', '10')) || 0),
+  launchPriorityFeeMicroLamports: Math.max(0, Number(env('LAUNCH_PRIORITY_FEE_MICRO_LAMPORTS', '1000000')) || 0),
+  launchEstRentSol: Math.max(0, Number(env('LAUNCH_EST_RENT_SOL', '0.015')) || 0.015),
 };
 
 export const USDC = {
