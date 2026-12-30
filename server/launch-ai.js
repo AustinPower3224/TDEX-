@@ -99,35 +99,52 @@ function buildPrompt(items, hint) {
   ].filter(Boolean).join('\n');
 }
 
-async function callAi(prompt) {
-  if (config.aiApiUrl) {
-    const res = await fetch(`${config.aiApiUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(25000),
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiApiKey}` },
-      body: JSON.stringify({
-        model: config.aiModel || 'llama-3.3-70b-versatile',
-        temperature: 0.9,
-        max_tokens: 1500,
-        messages: [{ role: 'system', content: 'You reply with JSON only.' }, { role: 'user', content: prompt }],
-      }),
-    });
-    if (!res.ok) throw new Error(`AI endpoint HTTP ${res.status}`);
-    const j = await res.json();
-    const content = j?.choices?.[0]?.message?.content;
-    if (!content) throw new Error('AI endpoint returned no content');
-    return String(content);
-  }
-  // Free, key-less Pollinations text API (GET). Anonymous tier allows roughly one reply per network per 45s;
-  // the whole batch is generated in this single request, so a batch of 5 still uses one reply.
+const openAiBody = (prompt, model) => JSON.stringify({
+  model,
+  temperature: 0.9,
+  max_tokens: 1500,
+  messages: [{ role: 'system', content: 'You reply with JSON only.' }, { role: 'user', content: prompt }],
+});
+const contentOf = (j) => {
+  const content = j?.choices?.[0]?.message?.content;
+  if (!content) throw new Error('AI endpoint returned no content');
+  return String(content);
+};
+
+// Optional OpenAI-compatible provider (Groq, Gemini's OpenAI endpoint, OpenRouter, a local model...).
+async function callConfiguredAi(prompt) {
+  const res = await fetch(`${config.aiApiUrl.replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(25000),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiApiKey}` },
+    body: openAiBody(prompt, config.aiModel || 'llama-3.3-70b-versatile'),
+  });
+  if (!res.ok) throw new Error(`AI endpoint HTTP ${res.status}`);
+  return contentOf(await res.json());
+}
+
+// Free, key-less Pollinations (anonymous tier: about one reply per network per 45s; the whole batch is generated in
+// this single request, so a batch of 5 still uses one reply). Two endpoints are tried because either one can be at
+// its anonymous limit on its own: the plain GET endpoint and the OpenAI-compatible POST endpoint.
+async function callPollinationsGet(prompt) {
   const res = await fetch(`https://text.pollinations.ai/${encodeURIComponent(prompt)}`, {
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(25000),
     headers: { accept: 'text/plain' },
   });
   const body = await res.text();
   if (!res.ok) throw new Error(`AI HTTP ${res.status}`);
   if (!body || /^\s*\{[^{]*"success"\s*:\s*false/i.test(body)) throw new Error('AI rate limited');
   return body;
+}
+async function callPollinationsPost(prompt) {
+  const res = await fetch('https://text.pollinations.ai/openai', {
+    method: 'POST',
+    signal: AbortSignal.timeout(20000),
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: openAiBody(prompt, 'openai-fast'),
+  });
+  if (!res.ok) throw new Error(`AI HTTP ${res.status}`);
+  return contentOf(await res.json());
 }
 
 export function parseAiArray(text) {
@@ -163,7 +180,16 @@ export async function generateCoins(items, hint = '') {
   const fallbacks = items.map((it) => heuristicCoin(it));
   let parsed = null;
   if (config.aiEnabled) {
-    try { parsed = parseAiArray(await callAi(buildPrompt(items, hint))); } catch { parsed = null; }
+    const prompt = buildPrompt(items, hint);
+    const providers = [];
+    if (config.aiApiUrl) providers.push(callConfiguredAi);
+    providers.push(callPollinationsGet, callPollinationsPost);
+    for (const call of providers) {
+      try {
+        const out = parseAiArray(await call(prompt));
+        if (out && out.length) { parsed = out; break; }
+      } catch { /* try the next provider, then the local fallback */ }
+    }
   }
   return items.map((it, i) => {
     const ai = parsed?.[i];
