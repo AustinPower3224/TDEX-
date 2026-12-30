@@ -53,6 +53,9 @@ export const config = {
   socialX: env('SOCIAL_X', '').trim(),
   socialTelegram: env('SOCIAL_TELEGRAM', '').trim(),
   socialDiscord: env('SOCIAL_DISCORD', '').trim(),
+  // In-site AI assistant (anime-style avatar + free key-less chat). Name is shown in the UI and used in the persona.
+  agentEnabled: env('AGENT_ENABLED', 'true') !== 'false',
+  agentName: env('AGENT_NAME', 'Nova').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 24) || 'Nova',
 };
 
 // Accept either a full https URL or a bare handle (@name) for X and Telegram.

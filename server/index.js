@@ -10,6 +10,7 @@ import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { registerCommunity } from './community.js';
 import { registerLaunch } from './launch.js';
 import { registerLaunchAi } from './launch-ai.js';
+import { registerAgent } from './agent.js';
 import { syncSolanaPayments } from './payments.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards, screener } from './market.js';
 import { safetyFor, safetyBatch } from './safety.js';
@@ -79,6 +80,10 @@ app.get('/api/config', async () => ({
   github: publicSocials.find((s) => s.id === 'github')?.url || 'https://github.com/AustinPower3224/TDEX-',
   contactEmail: publicContact.email,
   socials: publicSocials,
+  agent: {
+    enabled: config.agentEnabled,
+    name: config.agentName,
+  },
   launch: {
     enabled: config.launchEnabled,
     feeEur: config.launchFeeEur,
@@ -270,6 +275,7 @@ registerOrders(app);
 registerCommunity(app);
 registerLaunch(app);
 registerLaunchAi(app);
+registerAgent(app);
 registerAdmin(app);
 registerPublicApi(app);
 
