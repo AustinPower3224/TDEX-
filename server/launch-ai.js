@@ -1,7 +1,8 @@
 // "Create with AI from X/Twitter": turns tweet links (or pasted tweet text) into coin name, ticker and description
-// for the launcher. Free and key-less by default (Pollinations text API, one request for the whole batch so it stays
-// inside the anonymous rate limit); if that fails it falls back to a local heuristic so the feature never breaks.
-// Optionally any OpenAI-compatible endpoint can be configured with AI_API_URL / AI_API_KEY / AI_MODEL.
+// for the launcher. Free and key-less by default: one request per batch is sent to a chain of public OpenAI-compatible
+// endpoints until one answers with usable JSON; if every one fails a local heuristic builds the coin from the tweet
+// words, so the feature never breaks. Any OpenAI-compatible endpoint can be preferred with AI_API_URL / AI_API_KEY / AI_MODEL.
+// Only public tweet text is sent to those third-party endpoints; no wallet, session or user data leaves the server.
 import crypto from 'node:crypto';
 import { config } from './config.js';
 
@@ -99,10 +100,11 @@ function buildPrompt(items, hint) {
   ].filter(Boolean).join('\n');
 }
 
-const openAiBody = (prompt, model) => JSON.stringify({
+const UA = 'TDEX/1.0 (memecoin launcher; https://tdex.onrender.com)';
+const openAiBody = (prompt, model, { temperature = 0.9, maxTokens = 1600 } = {}) => JSON.stringify({
   model,
-  temperature: 0.9,
-  max_tokens: 1500,
+  temperature,
+  max_tokens: maxTokens,
   messages: [{ role: 'system', content: 'You reply with JSON only.' }, { role: 'user', content: prompt }],
 });
 const contentOf = (j) => {
@@ -110,42 +112,44 @@ const contentOf = (j) => {
   if (!content) throw new Error('AI endpoint returned no content');
   return String(content);
 };
-
-// Optional OpenAI-compatible provider (Groq, Gemini's OpenAI endpoint, OpenRouter, a local model...).
-async function callConfiguredAi(prompt) {
-  const res = await fetch(`${config.aiApiUrl.replace(/\/+$/, '')}/chat/completions`, {
+async function callOpenAiCompatible(url, prompt, { model, key, headers = {}, timeout = 16000, maxTokens } = {}) {
+  const res = await fetch(url, {
     method: 'POST',
-    signal: AbortSignal.timeout(25000),
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${config.aiApiKey}` },
-    body: openAiBody(prompt, config.aiModel || 'llama-3.3-70b-versatile'),
+    signal: AbortSignal.timeout(timeout),
+    headers: {
+      'content-type': 'application/json', accept: 'application/json', 'user-agent': UA,
+      ...(key ? { authorization: `Bearer ${key}` } : {}), ...headers,
+    },
+    body: openAiBody(prompt, model, { maxTokens }),
   });
-  if (!res.ok) throw new Error(`AI endpoint HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`AI HTTP ${res.status}`);
   return contentOf(await res.json());
 }
 
-// Free, key-less Pollinations (anonymous tier: about one reply per network per 45s; the whole batch is generated in
-// this single request, so a batch of 5 still uses one reply). Two endpoints are tried because either one can be at
-// its anonymous limit on its own: the plain GET endpoint and the OpenAI-compatible POST endpoint.
+// Optional OpenAI-compatible provider chosen by the operator (Groq, Gemini's OpenAI endpoint, OpenRouter, a local model...).
+const callConfiguredAi = (prompt) => callOpenAiCompatible(`${config.aiApiUrl.replace(/\/+$/, '')}/chat/completions`, prompt, {
+  model: config.aiModel || 'llama-3.3-70b-versatile', key: config.aiApiKey, timeout: 25000,
+});
+
+// Free, key-less public endpoints, tried in order until one answers with usable JSON. Each one gets the whole batch in a
+// single request. They are third-party best-effort services (limits and availability change), so several are chained:
+// APIsFreeLLM and Free.ai run their own models, flm is a community OpenAI-compatible server, Pollinations Classic allows
+// roughly one reply per network per 45 s, and Vireonix is a last resort router. Only public tweet text is sent.
+const callApisFreeLlm = (prompt) => callOpenAiCompatible('https://api.apisfreellm.com/v1/chat/completions', prompt, { model: 'free-ai', timeout: 16000 });
+const callFlm = (prompt) => callOpenAiCompatible('https://flm.stonech.at/v1/chat/completions', prompt, { model: 'auto', key: 'flm_anonymous', timeout: 16000 });
+const callFreeAi = (prompt) => callOpenAiCompatible('https://api.free.ai/v1/chat/completions', prompt, { model: 'mistral', timeout: 16000 });
 async function callPollinationsGet(prompt) {
   const res = await fetch(`https://text.pollinations.ai/${encodeURIComponent(prompt)}`, {
-    signal: AbortSignal.timeout(25000),
-    headers: { accept: 'text/plain' },
+    signal: AbortSignal.timeout(15000),
+    headers: { accept: 'text/plain', 'user-agent': UA },
   });
   const body = await res.text();
   if (!res.ok) throw new Error(`AI HTTP ${res.status}`);
   if (!body || /^\s*\{[^{]*"success"\s*:\s*false/i.test(body)) throw new Error('AI rate limited');
   return body;
 }
-async function callPollinationsPost(prompt) {
-  const res = await fetch('https://text.pollinations.ai/openai', {
-    method: 'POST',
-    signal: AbortSignal.timeout(20000),
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: openAiBody(prompt, 'openai-fast'),
-  });
-  if (!res.ok) throw new Error(`AI HTTP ${res.status}`);
-  return contentOf(await res.json());
-}
+const callPollinationsPost = (prompt) => callOpenAiCompatible('https://text.pollinations.ai/openai', prompt, { model: 'openai-fast', timeout: 12000 });
+const callVireonix = (prompt) => callOpenAiCompatible('https://vireonix.ai/v1/chat/completions', prompt, { model: 'auto', timeout: 16000 });
 
 export function parseAiArray(text) {
   let s = String(text || '').trim();
@@ -161,9 +165,16 @@ export function parseAiArray(text) {
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a >= 0 && b > a) v = tryParse(s.slice(a, b + 1));
   }
-  if (Array.isArray(v)) return v.filter((x) => x && typeof x === 'object');
-  if (v && typeof v === 'object') return [v];
-  return null;
+  if (!v || typeof v !== 'object') return null;
+  let arr = null;
+  if (Array.isArray(v)) arr = v;
+  else {
+    // Some models wrap the list: { "items": [...] }, { "actions": [...] }, { "coins": [...] }, { "data": [...] }.
+    const wrapped = [v.items, v.actions, v.coins, v.data, v.results, v.data?.items, v.data?.coins].find(Array.isArray);
+    if (wrapped) arr = wrapped;
+    else if (v.name || v.symbol) arr = [v];
+  }
+  return arr ? arr.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : null;
 }
 
 function cleanAiCoin(obj, fallback) {
@@ -183,8 +194,10 @@ export async function generateCoins(items, hint = '') {
     const prompt = buildPrompt(items, hint);
     const providers = [];
     if (config.aiApiUrl) providers.push(callConfiguredAi);
-    providers.push(callPollinationsGet, callPollinationsPost);
+    providers.push(callApisFreeLlm, callFlm, callFreeAi, callPollinationsGet, callPollinationsPost, callVireonix);
+    const deadline = Date.now() + 40000; // never keep the user waiting longer than this across all providers
     for (const call of providers) {
+      if (Date.now() > deadline) break;
       try {
         const out = parseAiArray(await call(prompt));
         if (out && out.length) { parsed = out; break; }
