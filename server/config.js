@@ -37,6 +37,8 @@ export const config = {
   launchEnabled: env('LAUNCH_ENABLED', 'true') !== 'false' && Boolean(env('TREASURY_SOL', '')),
   launchFeeEur: Math.max(0, Number(env('LAUNCH_FEE_EUR', '1.5')) || 0),
   launchMaxDevBuySol: Math.max(0, Number(env('LAUNCH_MAX_DEV_BUY_SOL', '10')) || 0),
+  // Max coins per batch launch (one commission payment, then one Phantom signature per coin).
+  launchMaxBatch: Math.max(1, Math.min(10, Math.trunc(Number(env('LAUNCH_MAX_BATCH', '5')) || 5))),
   launchPriorityFeeMicroLamports: Math.max(0, Number(env('LAUNCH_PRIORITY_FEE_MICRO_LAMPORTS', '1000000')) || 0),
   launchEstRentSol: Math.max(0, Number(env('LAUNCH_EST_RENT_SOL', '0.015')) || 0.015),
 };

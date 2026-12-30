@@ -100,6 +100,51 @@ function decodeImage(dataUrl) {
   return { buf, type, ext: meta.ext };
 }
 
+// One coin as submitted by the browser (used by both the single and the batch endpoint).
+function parseCoin(body, label = '') {
+  const b = body || {};
+  const p = label ? `${label}: ` : '';
+  const name = cleanText(b.name, 32);
+  if (!name) throw bad(400, `${p}give the coin a name.`);
+  if (name.length > 32) throw bad(400, `${p}the name can be at most 32 characters.`);
+  const symbol = cleanText(b.symbol, 11).replace(/^\$/, '').toUpperCase();
+  if (!/^[A-Z0-9]{2,10}$/.test(symbol)) throw bad(400, `${p}ticker must be 2–10 letters or numbers (A–Z, 0–9).`);
+  const description = String(b.description ?? '').trim();
+  if (description.length > 500) throw bad(400, `${p}the description can be at most 500 characters.`);
+  let website, twitter, telegram;
+  try {
+    website = cleanUrl(b.website, 'Website');
+    twitter = cleanUrl(b.twitter, 'X / Twitter');
+    telegram = cleanUrl(b.telegram, 'Telegram');
+  } catch (e) { throw bad(e.status || 400, `${p}${String(e.message || e).replace(/^[A-Z]/, (c) => c.toLowerCase())}`); }
+  const devBuySol = Number(b.devBuySol || 0);
+  if (!Number.isFinite(devBuySol) || devBuySol < 0) throw bad(400, `${p}dev buy must be a positive SOL amount.`);
+  if (devBuySol > config.launchMaxDevBuySol) throw bad(400, `${p}dev buy can be at most ${config.launchMaxDevBuySol} SOL.`);
+  const devBuyLamports = Math.round(devBuySol * 1e9);
+  if (devBuyLamports > 0 && devBuyLamports < 1_000_000) throw bad(400, `${p}dev buy must be at least 0.001 SOL (or leave it at 0).`);
+  let image;
+  try { image = decodeImage(b.image); } catch (e) { throw bad(e.status || 400, `${p}${String(e.message || e).replace(/^[A-Z]/, (c) => c.toLowerCase())}`); }
+  return { name, symbol, description, website, twitter, telegram, devBuyLamports, image };
+}
+
+// Insert one launch row (+ its image) for a wallet. Returns the stored row.
+async function insertLaunch({ wallet, coin, solEur, commissionLamports, batchId = null, batchIndex = 0 }) {
+  const id = crypto.randomBytes(8).toString('hex');
+  const code = crypto.randomBytes(5).toString('hex');
+  const mintKp = Keypair.generate();
+  const imageName = coin.image ? `launch-${id}.${coin.image.ext}` : null;
+  if (coin.image) {
+    await dbRun('INSERT INTO uploads (name, content_type, bytes, created_at) VALUES (?, ?, ?, ?)',
+      imageName, coin.image.type, new Uint8Array(coin.image.buf), now());
+  }
+  await dbRun(`INSERT INTO launches (id, code, wallet_address, mint, mint_secret, name, symbol, description, image_name,
+      website, twitter, telegram, dev_buy_lamports, commission_lamports, commission_eur, sol_eur, batch_id, batch_index, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
+  id, code, wallet, mintKp.publicKey.toBase58(), bs58.encode(mintKp.secretKey), coin.name, coin.symbol, coin.description, imageName,
+  coin.website, coin.twitter, coin.telegram, coin.devBuyLamports, commissionLamports, config.launchFeeEur, solEur, batchId, batchIndex, now());
+  return dbGet('SELECT * FROM launches WHERE id = ?', id);
+}
+
 // ---------- launch views ----------
 const publicLaunch = (r) => ({
   id: r.id,
@@ -124,6 +169,7 @@ const publicLaunch = (r) => ({
   createdAt: r.created_at,
   paidAt: r.paid_at || null,
   confirmedAt: r.confirmed_at || null,
+  batchId: r.batch_id || null,
   metadataUrl: `${config.publicUrl}/m/${r.code}`,
   explorer: 'https://solscan.io',
   pumpUrl: `https://pump.fun/coin/${r.mint}`,
@@ -145,6 +191,28 @@ const metadataFor = (r) => {
   if (r.telegram) meta.telegram = r.telegram;
   return meta;
 };
+
+const publicBatch = (b, launches, owner) => {
+  const coins = launches.map((r) => ({ ...publicLaunch(r), owner: Boolean(owner) }));
+  const allConfirmed = coins.length > 0 && coins.every((c) => c.status === 'confirmed');
+  return {
+    id: b.id,
+    paid: Boolean(b.pay_tx),
+    status: allConfirmed ? 'confirmed' : (b.pay_tx ? 'paid' : 'draft'),
+    feeEur: Number(b.fee_eur),
+    feeEurTotal: Number(b.fee_eur_total),
+    feeSol: Number(b.commission_lamports) / 1e9,
+    solEur: Number(b.sol_eur),
+    commissionLamports: Number(b.commission_lamports),
+    commissionSol: Number(b.commission_lamports) / 1e9,
+    payTx: b.pay_tx || null,
+    createdAt: b.created_at,
+    paidAt: b.paid_at || null,
+    owner: Boolean(owner),
+    launches: coins,
+  };
+};
+const batchCoins = (batchId) => dbAll('SELECT * FROM launches WHERE batch_id = ? ORDER BY batch_index ASC, created_at ASC', batchId);
 
 // ---------- on-chain helpers ----------
 // Public Solana RPCs rate-limit cloud IPs at random, so every call walks the pool (configured SOLANA_RPC first,
@@ -199,7 +267,9 @@ async function refreshSubmitted(row) {
   return dbGet('SELECT * FROM launches WHERE id = ?', row.id);
 }
 
-async function verifyLaunchPayment(row, signature) {
+// Validates that `signature` is a successful SOL transfer from `wallet` to TREASURY_SOL of at least `minLamports`,
+// sent no earlier than 5 minutes before `createdAt`. Throws a 4xx/503 error otherwise.
+async function verifySolTransfer({ wallet, minLamports, createdAt, signature, feeLabel = 'launch fee' }) {
   if (!config.treasurySol) throw bad(503, 'Treasury wallet is not configured.');
   let tx;
   try {
@@ -212,12 +282,12 @@ async function verifyLaunchPayment(row, signature) {
   const keys = tx.transaction?.message?.accountKeys || [];
   const first = keys[0];
   const feePayer = typeof first === 'string' ? first : first?.pubkey;
-  if (feePayer !== row.wallet_address) throw bad(400, 'That payment was not sent from the wallet that created this launch.');
+  if (feePayer !== wallet) throw bad(400, 'That payment was not sent from the wallet that created this launch.');
   let paid = 0n;
   const scan = (list) => {
     for (const ix of list || []) {
       if (ix?.program === 'system' && ix.parsed?.type === 'transfer'
-        && ix.parsed.info?.source === row.wallet_address
+        && ix.parsed.info?.source === wallet
         && ix.parsed.info?.destination === config.treasurySol) {
         try { paid += BigInt(ix.parsed.info.lamports || 0); } catch { /* malformed amount */ }
       }
@@ -226,24 +296,56 @@ async function verifyLaunchPayment(row, signature) {
   };
   scan(tx.transaction?.message?.instructions);
   for (const inner of tx.meta?.innerInstructions || []) scan(inner.instructions);
-  if (paid < BigInt(row.commission_lamports)) throw bad(400, 'That payment does not cover the launch fee.');
+  if (paid < BigInt(minLamports)) throw bad(400, `That payment does not cover the ${feeLabel}.`);
   const blockMs = typeof tx.blockTime === 'number' ? tx.blockTime * 1000 : null;
-  if (blockMs !== null && blockMs < row.created_at - 5 * 60_000) {
+  if (blockMs !== null && blockMs < createdAt - 5 * 60_000) {
     throw bad(400, 'That transaction was sent before this launch was created. Pay the launch fee and try again.');
   }
-  // Atomic credit with a tx-reuse guard, same pattern as order payments.
+}
+
+const payTxUsedElsewhere = async (signature, { launchId = null, batchId = null } = {}) => {
+  const inLaunches = await dbGet('SELECT id FROM launches WHERE pay_tx = ? AND id != ? LIMIT 1', signature, launchId || '');
+  if (inLaunches) return true;
+  const inBatches = await dbGet('SELECT id FROM launch_batches WHERE pay_tx = ? AND id != ? LIMIT 1', signature, batchId || '');
+  return Boolean(inBatches);
+};
+
+async function verifyLaunchPayment(row, signature) {
+  await verifySolTransfer({ wallet: row.wallet_address, minLamports: row.commission_lamports, createdAt: row.created_at, signature });
+  // Atomic credit with a tx-reuse guard (against both single launches and batch payments), same pattern as orders.
   const ts = now();
   const res = await dbRun(`UPDATE launches SET status = 'paid', pay_tx = ?, paid_at = ?
-    WHERE id = ? AND status = 'draft'
-      AND NOT EXISTS (SELECT 1 FROM launches l2 WHERE l2.pay_tx = ? AND l2.id != ?)`, signature, ts, row.id, signature, row.id);
+    WHERE id = ? AND status = 'draft' AND (batch_id IS NULL OR batch_id = '')
+      AND NOT EXISTS (SELECT 1 FROM launches l2 WHERE l2.pay_tx = ? AND l2.id != ?)
+      AND NOT EXISTS (SELECT 1 FROM launch_batches b WHERE b.pay_tx = ?)`, signature, ts, row.id, signature, row.id, signature);
   const updated = await dbGet('SELECT * FROM launches WHERE id = ?', row.id);
   if (!res?.rowsAffected) {
-    const other = await dbGet('SELECT id FROM launches WHERE pay_tx = ? AND id != ? LIMIT 1', signature, row.id);
-    if (other) throw bad(409, 'That transaction was already used for another launch.');
+    if (await payTxUsedElsewhere(signature, { launchId: row.id })) throw bad(409, 'That transaction was already used for another launch.');
     if (updated.status === 'paid' && updated.pay_tx === signature) return updated;
     if (updated.pay_tx) throw bad(409, 'This launch was already paid with a different transaction.');
     throw bad(409, 'This launch is not awaiting payment.');
   }
+  return updated;
+}
+
+async function verifyBatchPayment(batch, signature) {
+  await verifySolTransfer({
+    wallet: batch.wallet_address, minLamports: batch.commission_lamports, createdAt: batch.created_at, signature, feeLabel: 'batch fee',
+  });
+  const ts = now();
+  const res = await dbRun(`UPDATE launch_batches SET status = 'paid', pay_tx = ?, paid_at = ?
+    WHERE id = ? AND status = 'draft'
+      AND NOT EXISTS (SELECT 1 FROM launch_batches b2 WHERE b2.pay_tx = ? AND b2.id != ?)
+      AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.pay_tx = ?)`, signature, ts, batch.id, signature, batch.id, signature);
+  const updated = await dbGet('SELECT * FROM launch_batches WHERE id = ?', batch.id);
+  if (!res?.rowsAffected) {
+    if (await payTxUsedElsewhere(signature, { batchId: batch.id })) throw bad(409, 'That transaction was already used for another launch.');
+    if (updated.pay_tx === signature) return updated;
+    if (updated.pay_tx) throw bad(409, 'This batch was already paid with a different transaction.');
+    throw bad(409, 'This batch is not awaiting payment.');
+  }
+  // Credit every coin in the batch at once (their individual pay_tx stays NULL: the batch holds the signature).
+  await dbRun("UPDATE launches SET status = 'paid', paid_at = ? WHERE batch_id = ? AND status = 'draft'", ts, batch.id);
   return updated;
 }
 
@@ -325,6 +427,7 @@ export function registerLaunch(app) {
       commissionSol: commissionLamports / 1e9,
       estRentSol: config.launchEstRentSol,
       maxDevBuySol: config.launchMaxDevBuySol,
+      maxBatch: config.launchMaxBatch,
       treasury: config.treasurySol,
     };
   });
@@ -362,68 +465,113 @@ export function registerLaunch(app) {
     return sendMeta(row, reply);
   });
 
+  // Build an unsigned SOL transfer from `wallet` to the treasury for `lamports` (signed + sent by Phantom).
+  const transferTx = async (wallet, lamports) => {
+    let blockhash;
+    try { blockhash = await rpcAny(async (conn) => (await conn.getLatestBlockhash('confirmed')).blockhash); }
+    catch { throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.'); }
+    const from = new PublicKey(wallet);
+    const tx = new Transaction({ feePayer: from, recentBlockhash: blockhash }).add(
+      SystemProgram.transfer({ fromPubkey: from, toPubkey: new PublicKey(config.treasurySol), lamports }),
+    );
+    return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64');
+  };
+
   app.post('/api/launch', { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
     if (!config.launchEnabled) throw bad(503, 'Launches are closed.');
     const user = requireSolana(req);
-    const body = req.body || {};
-    const name = cleanText(body.name, 32);
-    if (!name) throw bad(400, 'Give the coin a name.');
-    if (name.length > 32) throw bad(400, 'The name can be at most 32 characters.');
-    const symbol = cleanText(body.symbol, 11).replace(/^\$/, '').toUpperCase();
-    if (!/^[A-Z0-9]{2,10}$/.test(symbol)) throw bad(400, 'Ticker must be 2–10 letters or numbers (A–Z, 0–9).');
-    const description = String(body.description ?? '').trim();
-    if (description.length > 500) throw bad(400, 'The description can be at most 500 characters.');
-    const website = cleanUrl(body.website, 'Website');
-    const twitter = cleanUrl(body.twitter, 'X / Twitter');
-    const telegram = cleanUrl(body.telegram, 'Telegram');
-    const devBuySol = Number(body.devBuySol || 0);
-    if (!Number.isFinite(devBuySol) || devBuySol < 0) throw bad(400, 'Dev buy must be a positive SOL amount.');
-    if (devBuySol > config.launchMaxDevBuySol) throw bad(400, `Dev buy can be at most ${config.launchMaxDevBuySol} SOL.`);
-    const devBuyLamports = Math.round(devBuySol * 1e9);
-    if (devBuyLamports > 0 && devBuyLamports < 1_000_000) throw bad(400, 'Dev buy must be at least 0.001 SOL (or leave it at 0).');
-    const image = decodeImage(body.image);
+    const coin = parseCoin(req.body || {});
     const solEur = await solEurRate();
     const commissionLamports = feeLamports(config.launchFeeEur, solEur);
+    const row = await insertLaunch({ wallet: user.address, coin, solEur, commissionLamports });
+    return { ...publicLaunch(row), owner: true };
+  });
 
-    const id = crypto.randomBytes(8).toString('hex');
-    const code = crypto.randomBytes(5).toString('hex');
-    const mintKp = Keypair.generate();
-    const imageName = image ? `launch-${id}.${image.ext}` : null;
-    if (image) {
-      await dbRun('INSERT INTO uploads (name, content_type, bytes, created_at) VALUES (?, ?, ?, ?)',
-        imageName, image.type, new Uint8Array(image.buf), now());
+  // ---------- batch launches: up to LAUNCH_MAX_BATCH coins, one commission transfer, one Phantom signature per coin ----------
+  app.post('/api/launch/batch', { bodyLimit: 12 * 1024 * 1024 }, async (req) => {
+    if (!config.launchEnabled) throw bad(503, 'Launches are closed.');
+    const user = requireSolana(req);
+    const list = req.body?.coins;
+    if (!Array.isArray(list) || !list.length) throw bad(400, 'Add at least one coin to the batch.');
+    if (list.length > config.launchMaxBatch) throw bad(400, `A batch can have at most ${config.launchMaxBatch} coins.`);
+    const coins = list.map((c, i) => parseCoin(c, `Coin ${i + 1}`));
+    const solEur = await solEurRate();
+    const perCoinLamports = feeLamports(config.launchFeeEur, solEur);
+    const totalLamports = perCoinLamports * coins.length;
+    const batchId = crypto.randomBytes(8).toString('hex');
+    await dbRun(`INSERT INTO launch_batches (id, wallet_address, status, fee_eur, fee_eur_total, sol_eur, commission_lamports, created_at)
+      VALUES (?, ?, 'draft', ?, ?, ?, ?, ?)`,
+    batchId, user.address, config.launchFeeEur, config.launchFeeEur * coins.length, solEur, totalLamports, now());
+    for (let i = 0; i < coins.length; i++) {
+      await insertLaunch({ wallet: user.address, coin: coins[i], solEur, commissionLamports: perCoinLamports, batchId, batchIndex: i });
     }
-    await dbRun(`INSERT INTO launches (id, code, wallet_address, mint, mint_secret, name, symbol, description, image_name,
-        website, twitter, telegram, dev_buy_lamports, commission_lamports, commission_eur, sol_eur, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
-    id, code, user.address, mintKp.publicKey.toBase58(), bs58.encode(mintKp.secretKey), name, symbol, description, imageName,
-    website, twitter, telegram, devBuyLamports, commissionLamports, config.launchFeeEur, solEur, now());
-    const row = await dbGet('SELECT * FROM launches WHERE id = ?', id);
-    return { ...publicLaunch(row), owner: true, metadataUrl: `${config.publicUrl}/m/${code}` };
+    const b = await dbGet('SELECT * FROM launch_batches WHERE id = ?', batchId);
+    return publicBatch(b, await batchCoins(batchId), true);
+  });
+
+  app.get('/api/launch/batch/:id', async (req) => {
+    const b = await dbGet('SELECT * FROM launch_batches WHERE id = ?', String(req.params.id || ''));
+    if (!b) throw bad(404, 'Batch not found.');
+    let rows = await batchCoins(b.id);
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].status === 'submitted') rows[i] = await refreshSubmitted(rows[i]);
+    }
+    const owner = Boolean(req.user && sameWallet('solana', b.wallet_address, req.user));
+    return publicBatch(b, rows, owner);
+  });
+
+  // One unsigned SOL transfer covering every coin in the batch.
+  app.post('/api/launch/batch/:id/pay-tx', async (req) => {
+    const user = requireSolana(req);
+    const b = await dbGet('SELECT * FROM launch_batches WHERE id = ?', String(req.params.id || ''));
+    if (!b) throw bad(404, 'Batch not found.');
+    if (!sameWallet('solana', b.wallet_address, user)) throw bad(403, 'This batch belongs to another wallet.');
+    if (b.status !== 'draft') throw bad(409, 'This batch fee is already paid.');
+    if (!config.treasurySol) throw bad(503, 'Treasury wallet is not configured.');
+    if (Number(b.commission_lamports) <= 0) {
+      await dbRun("UPDATE launch_batches SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'draft'", now(), b.id);
+      await dbRun("UPDATE launches SET status = 'paid', paid_at = ? WHERE batch_id = ? AND status = 'draft'", now(), b.id);
+      return { paid: true };
+    }
+    return {
+      paid: false,
+      lamports: Number(b.commission_lamports),
+      to: config.treasurySol,
+      transaction: await transferTx(b.wallet_address, Number(b.commission_lamports)),
+    };
+  });
+
+  app.post('/api/launch/batch/:id/pay', async (req) => {
+    const user = requireSolana(req);
+    const b = await dbGet('SELECT * FROM launch_batches WHERE id = ?', String(req.params.id || ''));
+    if (!b) throw bad(404, 'Batch not found.');
+    if (!sameWallet('solana', b.wallet_address, user)) throw bad(403, 'This batch belongs to another wallet.');
+    const signature = String(req.body?.signature || '').trim();
+    if (b.status !== 'draft') {
+      if (b.pay_tx === signature) return publicBatch(b, await batchCoins(b.id), true);
+      throw bad(409, 'This batch fee is already paid.');
+    }
+    if (!SIG_RE.test(signature)) throw bad(400, 'Invalid transaction signature.');
+    const updated = await verifyBatchPayment(b, signature);
+    return publicBatch(updated, await batchCoins(b.id), true);
   });
 
   // Step 1: unsigned SOL transfer of the launch fee to the treasury (signed + sent by Phantom in the browser).
   app.post('/api/launch/:id/pay-tx', async (req) => {
     const user = requireSolana(req);
     const row = await owned(req.params.id, user);
+    if (row.batch_id) throw bad(409, 'This coin is part of a batch. Pay the batch fee from the batch page.');
     if (row.status !== 'draft') throw bad(409, row.status === 'paid' || row.status === 'submitted' || row.status === 'confirmed' ? 'This launch fee is already paid.' : 'This launch cannot be paid right now.');
     if (!config.treasurySol) throw bad(503, 'Treasury wallet is not configured.');
     if (Number(row.commission_lamports) <= 0) {
       await dbRun("UPDATE launches SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'draft'", now(), row.id);
       return { paid: true };
     }
-    let blockhash;
-    try { blockhash = await rpcAny(async (conn) => (await conn.getLatestBlockhash('confirmed')).blockhash); }
-    catch { throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.'); }
-    const from = new PublicKey(row.wallet_address);
-    const tx = new Transaction({ feePayer: from, recentBlockhash: blockhash }).add(
-      SystemProgram.transfer({ fromPubkey: from, toPubkey: new PublicKey(config.treasurySol), lamports: Number(row.commission_lamports) }),
-    );
     return {
       paid: false,
       lamports: Number(row.commission_lamports),
       to: config.treasurySol,
-      transaction: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString('base64'),
+      transaction: await transferTx(row.wallet_address, Number(row.commission_lamports)),
     };
   });
 
@@ -432,6 +580,7 @@ export function registerLaunch(app) {
     const user = requireSolana(req);
     const row = await owned(req.params.id, user);
     if (row.status === 'paid' || row.status === 'submitted' || row.status === 'confirmed') return publicLaunch(row);
+    if (row.batch_id) throw bad(409, 'This coin is part of a batch. Pay the batch fee from the batch page.');
     if (row.status !== 'draft') throw bad(409, 'This launch cannot be paid right now.');
     const signature = String(req.body?.signature || '').trim();
     if (!SIG_RE.test(signature)) throw bad(400, 'Invalid transaction signature.');

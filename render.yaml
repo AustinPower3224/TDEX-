@@ -25,6 +25,8 @@ services:
         value: "true"
       - key: LAUNCH_FEE_EUR
         value: "1.5"
+      - key: LAUNCH_MAX_BATCH
+        value: "5"
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_CHAT_ID

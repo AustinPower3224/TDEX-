@@ -19,6 +19,7 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - **Wallet-less checkout** — no login or wallet connection to pay. Creating a listing returns a Solana (or Base) USDC address plus the exact amount due (e.g. `45.004213` USDC) and a QR code; the buyer sends from any wallet or exchange.
 - **Paid listings** — $45 adds a coin's story and links. Listings are permanent once paid (like DexScreener): they are never expired or auto-removed. 15% platform fee, 85% ad budget.
 - **Memecoin launcher (`/launch`)** — create a coin on pump.fun straight from TDEX with Phantom. The creator's wallet pays Solana's network fee + account rent (~0.015 SOL) and a launch fee (default **€1.50**, converted live to SOL at the SOL/EUR rate and sent to `TREASURY_SOL`), plus an optional dev buy. TDEX builds the pump.fun `create_v2` (+ buy) transaction server-side, pre-signs it with a one-time mint keypair and the user signs in Phantom — non-custodial. Coin image + metadata are stored in the database and served publicly at `/m/:code`; confirmed launches are listed on `/launch` with links to pump.fun, DexScreener, Solscan and the TDEX coin page.
+- **Batch launch (`/launch/batch`)** — create up to `LAUNCH_MAX_BATCH` (default 5) coins in one go: one SOL transfer covers every launch fee, then Phantom asks for one signature per coin (each coin still pays its own rent + network + optional dev buy). A quick-fill box fills the whole batch from pasted lines (`name | ticker | description | dev buy SOL | website | x | telegram`, only name + ticker required; `;`, tab or comma also work).
 - **Automatic on-chain detection** — the server watches the treasury USDC account and matches incoming transfers by exact amount, or verifies a pasted transaction signature. A transaction pays at most one order, and orders are credited only after the transfer is confirmed on-chain.
 - **Optional wallet login** — MetaMask (EVM) and Phantom (Solana) can still log in to keep an account's orders together. Sign a nonce, get a session cookie. Never asks for keys. Guest orders are accessed through their private order link.
 - **Boosts** — $22.50–$450 for coins that already have a paid listing (10% under the $25–$500 competitor). Each boost runs for `BOOST_DAYS` (default 7) days from payment — or can be ended early from `/admin` — then leaves the Promoted strip while the listing stays. Boosts can be bought from the coin page or the order page, as a guest, and each boost is tracked separately.
@@ -76,6 +77,7 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `LAUNCH_ENABLED` | `false` disables the pump.fun launcher (also requires `TREASURY_SOL`) |
 | `LAUNCH_FEE_EUR` | Launch fee per coin in EUR, paid in SOL to `TREASURY_SOL` (default `1.5`) |
 | `LAUNCH_MAX_DEV_BUY_SOL` | Max optional creator dev buy per launch in SOL (default `10`) |
+| `LAUNCH_MAX_BATCH` | Max coins per batch launch (default `5`, capped at `10`). One commission transfer covers them all |
 | `LAUNCH_EST_RENT_SOL` | Rent + network estimate shown in the UI (default `0.015`; the real cost is whatever Solana charges in the create tx) |
 | `LAUNCH_PRIORITY_FEE_MICRO_LAMPORTS` | Priority fee for the creation tx in micro-lamports per CU (default `1000000`; dropped automatically when the tx would exceed 1232 bytes) |
 | `PUBLIC_URL` | Public origin used in canonical/OG tags, badge, Telegram posts and the sitemap (defaults to `RENDER_EXTERNAL_URL`, then `https://tdex.onrender.com`) |
@@ -112,7 +114,11 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 | POST | `/api/launch/:id/pay` | owner | Verify the fee transfer on-chain (`signature`) and mark the launch `paid` |
 | POST | `/api/launch/:id/build` | owner | Build the pump.fun `create_v2` (+ dev buy) v0 transaction, pre-signed by the mint keypair |
 | POST | `/api/launch/:id/submit` | owner | Broadcast the signed creation transaction (`transaction` base64) or record its `signature` |
-| GET | `/m/:code` | – | Public pump.fun metadata JSON for the coin (image, name, symbol, socials) |
+| POST | `/api/launch/batch` | Solana session | Create a batch of up to `LAUNCH_MAX_BATCH` coins (`coins: [{ name, symbol, description, image, website, twitter, telegram, devBuySol }]`) → `draft` batch + one launch per coin |
+| GET | `/api/launch/batch/:id` | - (adds `owner`) | Batch status: `paid`, fee total, and each coin's status (`draft` → `paid` → `submitted` → `confirmed` / `failed`) |
+| POST | `/api/launch/batch/:id/pay-tx` | owner | Unsigned SOL transfer of the whole batch fee (N × launch fee) to `TREASURY_SOL` |
+| POST | `/api/launch/batch/:id/pay` | owner | Verify the batch transfer on-chain (`signature`) and mark every coin `paid` |
+| GET | `/m/:code` | - | Public pump.fun metadata JSON for the coin (image, name, symbol, socials) |
 | GET | `/api/check?chain=&address=` | — | Validate a coin address before listing |
 | GET | `/og/default.png`, `/og/:chain/:address.png` | — | Generated 1200×630 social preview image for the site or a coin |
 | GET | `/badge/:chain/:address.svg` | — | Embeddable "Paid listing on TDEX" badge |
@@ -157,7 +163,11 @@ The launcher lets any Phantom wallet create a pump.fun coin from `/launch`. The 
 3. **Create:** `POST /api/launch/:id/build` builds a v0 transaction with `ComputeBudget` + pump.fun `create_v2` (`@pump-fun/pump-sdk`), or `create_v2` + buy when a dev buy is set. The one-time mint keypair pre-signs it; the user signs in Phantom (`solana:signTransaction`, falling back to `solana:signAndSendTransaction`) and `POST /api/launch/:id/submit` broadcasts it (`sendRawTransaction` with preflight) and records the signature. If the broadcast is rejected nothing is created and the launch stays `paid` so the user can retry without paying the fee again; a submitted tx that fails or is dropped is marked `failed` and can also be retried.
 4. The launch page polls `GET /api/launch/:id`; when the signature confirms the launch becomes `confirmed` (mint keypair deleted) and links to pump.fun, DexScreener, Solscan and `/solana/:mint`. The metadata JSON (including the token-2022 mint) is public at `GET /m/:code`, so pump.fun and explorers can resolve the name, ticker, image and socials.
 
-The launch fee is a non-refundable service fee: rent and network fees are paid directly by the creator's wallet in the creation transaction; the fee transaction is separate so the create+buy transaction stays under Solana's 1232-byte limit. Every Solana RPC call made by the launcher walks `solConnections()` (`SOLANA_RPC` first, then `SOLANA_RPC_FALLBACKS`) so a rate-limited public endpoint does not break a launch.
+The launch fee is a non-refundable service fee: rent and network fees are paid directly by the creator's wallet in the creation transaction; the fee transaction is separate so the create+buy transaction stays under Solana's 1232-byte limit. ### Batch launches (`/launch/batch`)
+
+`POST /api/launch/batch` stores up to `LAUNCH_MAX_BATCH` coins as `draft` launches linked to a `launch_batches` row (`batch_id`, `batch_index`). A batch coin cannot be paid on its own: `POST /api/launch/batch/:id/pay-tx` returns a single transfer of `N × launch fee` to `TREASURY_SOL`, `POST /api/launch/batch/:id/pay` verifies it (same checks as a single payment, amount ≥ batch total, reuse guard across single launches and batches) and marks the batch plus all its coins `paid`. After that the existing `/api/launch/:id/build` and `/api/launch/:id/submit` endpoints are used for each coin in turn: the batch page pays the fee, then loops over the remaining coins asking Phantom to sign each creation; it stops on the first error (already-paid coins can be retried later without paying the fee again) and polls `GET /api/launch/batch/:id` until every submitted transaction confirms or fails. Because each transaction only creates one mint, the per-transaction size stays under Solana's 1232-byte limit.
+
+Every Solana RPC call made by the launcher walks `solConnections()` (`SOLANA_RPC` first, then `SOLANA_RPC_FALLBACKS`) so a rate-limited public endpoint does not break a launch.
 
 ## Admin
 

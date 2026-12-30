@@ -109,6 +109,18 @@ const SCHEMA = [
     value TEXT NOT NULL,
     stored_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS launch_batches (
+    id TEXT PRIMARY KEY,
+    wallet_address TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    fee_eur REAL NOT NULL,
+    fee_eur_total REAL NOT NULL,
+    sol_eur REAL NOT NULL,
+    commission_lamports INTEGER NOT NULL,
+    pay_tx TEXT UNIQUE,
+    created_at INTEGER NOT NULL,
+    paid_at INTEGER
+  )`,
   `CREATE TABLE IF NOT EXISTS launches (
     id TEXT PRIMARY KEY,
     code TEXT NOT NULL UNIQUE,
@@ -128,6 +140,8 @@ const SCHEMA = [
     sol_eur REAL NOT NULL,
     pay_tx TEXT UNIQUE,
     create_tx TEXT UNIQUE,
+    batch_id TEXT,
+    batch_index INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'draft',
     error TEXT,
     created_at INTEGER NOT NULL,
@@ -146,6 +160,10 @@ const MIGRATIONS = [
   `ALTER TABLE orders ADD COLUMN expires_at INTEGER`,
   // boosts paid before expiry existed: they run for BOOST_DAYS from the payment date, then leave the Promoted strip
   `UPDATE orders SET expires_at = paid_at + ${BOOST_MS} WHERE kind = 'boost' AND paid_at IS NOT NULL AND expires_at IS NULL`,
+  // batch launches (several coins paid with one commission transfer, created one by one)
+  `ALTER TABLE launches ADD COLUMN batch_id TEXT`,
+  `ALTER TABLE launches ADD COLUMN batch_index INTEGER NOT NULL DEFAULT 0`,
+  `CREATE INDEX IF NOT EXISTS idx_launches_batch ON launches(batch_id, batch_index)`,
 ];
 
 export async function initDb() {

@@ -1348,6 +1348,69 @@ function launchHead() {
     h('p', { class: 'lead' }, `Launch on pump.fun with your Phantom wallet. Your wallet pays Solana's network + account rent (≈ ${cfg.launch.estRentSol} SOL) and a €${cfg.launch.feeEur} launch fee to TDEX. No custody: you sign every transaction.`));
 }
 
+// Quick-fill format, shared by the single form and the batch form:
+// name | ticker | description | dev buy SOL | website | x | telegram   (only name + ticker are required).
+const LAUNCH_LINE_EXAMPLE = 'Dolphin Coin | DOLPH | cute dolphin | 0.1 | dolphin.xyz | x.com/dolphin | t.me/dolphin';
+const launchUrl = (v) => {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return /\.[a-z]{2,}/i.test(s) ? `https://${s.replace(/^\/+/, '')}` : s;
+};
+function parseLaunchLines(text) {
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    let parts;
+    if (line.includes('|')) parts = line.split('|');
+    else if (line.includes('\t')) parts = line.split('\t');
+    else if (line.includes(';')) parts = line.split(';');
+    else parts = line.split(',');
+    parts = parts.map((p) => p.trim());
+    const [name = '', symbol = '', description = '', devBuy = '', website = '', twitter = '', telegram = ''] = parts;
+    if (/^(name|nombre)$/i.test(name) && /^(symbol|ticker|s[ií]mbolo)$/i.test(symbol)) continue; // pasted CSV header
+    if (!name || !symbol) continue;
+    const buy = Number(String(devBuy).replace(',', '.').replace(/[^0-9.]/g, '')) || 0;
+    out.push({
+      name, symbol: symbol.replace(/^\$/, '').toUpperCase(), description, devBuySol: buy,
+      website: launchUrl(website), twitter: launchUrl(twitter), telegram: launchUrl(telegram),
+    });
+  }
+  return out;
+}
+function launchTabs(active) {
+  const tab = (key, href, label) => h('a', {
+    class: `launch-tab${active === key ? ' active' : ''}`, href,
+    onclick: (e) => { e.preventDefault(); go(href); },
+  }, label);
+  return h('div', { class: 'launch-tabs' },
+    tab('single', '/launch', 'Una moneda'),
+    tab('batch', '/launch/batch', `Lote de hasta ${cfg.launch.maxBatch}`));
+}
+function launchPasteCard(multi, onFill) {
+  const ta = h('textarea', {
+    rows: multi ? 4 : 2, spellcheck: false,
+    placeholder: multi ? `${LAUNCH_LINE_EXAMPLE}\nPepe Solana | PEPES | another coin | 0 | pepesol.xyz | x.com/pepesol` : LAUNCH_LINE_EXAMPLE,
+  });
+  const msg = h('p', { class: 'soft small launch-paste-msg' });
+  const btn = h('button', { type: 'button', class: 'btn quiet small-btn', onclick: () => {
+    const rows = parseLaunchLines(ta.value);
+    if (!rows.length) { msg.textContent = 'No valid coins found. Each line needs at least a name and a ticker, separated by | (also works with tab, ; or ,).'; return; }
+    const used = multi ? Math.min(rows.length, cfg.launch.maxBatch) : 1;
+    onFill(rows.slice(0, used));
+    msg.textContent = rows.length > used
+      ? `Filled ${used} coin${used === 1 ? '' : 's'} (max per batch: ${cfg.launch.maxBatch}).`
+      : `Filled ${used} coin${used === 1 ? '' : 's'}. Check the form and launch.`;
+  } }, 'Rellenar');
+  return h('div', { class: 'card launch-paste' },
+    h('b', null, 'Pegado rápido'),
+    h('p', { class: 'soft small' }, multi
+      ? 'Paste one coin per line: name | ticker | description | dev buy SOL | website | x | telegram (only name and ticker are required; tab, ; or comma also work). Images are added per coin below.'
+      : 'Paste one line in the same format to fill this form at once: name | ticker | description | dev buy SOL | website | x | telegram.'),
+    ta, h('div', { class: 'launch-paste-actions' }, btn, msg));
+}
+
 function launchCard(l) {
   return h('a', { class: 'launch-card', href: `/launch/${l.id}`, onclick: (e) => { e.preventDefault(); go(`/launch/${l.id}`); } },
     launchImg(l),
@@ -1357,12 +1420,14 @@ function launchCard(l) {
       h('small', { class: 'mono' }, short(l.mint))));
 }
 
-async function launchPage(id) {
+async function launchPage(id, sub) {
   document.title = `Launch a coin — ${cfg.site}`;
   if (!cfg.launch?.enabled) {
     return app.replaceChildren(launchHead(), h('div', { class: 'card' }, h('p', { class: 'note' }, 'Launches are not available right now.')));
   }
-  if (id) return launchStatusPage(id, new URLSearchParams(location.search).get('go') === '1');
+  const auto = new URLSearchParams(location.search).get('go') === '1';
+  if (id === 'batch') return sub ? launchBatchStatusPage(sub, auto) : launchBatchFormPage();
+  if (id) return launchStatusPage(id, auto);
 
   const name = h('input', { name: 'name', required: true, maxlength: 32, placeholder: 'e.g. Dolphin Coin', autocomplete: 'off' });
   const symbol = h('input', { name: 'symbol', required: true, maxlength: 10, placeholder: 'e.g. DOLPH', autocomplete: 'off', spellcheck: false });
@@ -1391,7 +1456,7 @@ async function launchPage(id) {
       try { me = await wallet.login('solana', api); drawHeader(); go('/launch'); }
       catch (e) { err.textContent = e.message; connect.disabled = false; }
     } }, me ? 'Switch to Phantom' : 'Connect Phantom');
-    return app.replaceChildren(launchHead(),
+    return app.replaceChildren(launchHead(), launchTabs('single'),
       h('div', { class: 'card launch-connect' },
         h('p', null, me ? 'You are logged in with MetaMask. Launching a coin needs a Solana wallet (Phantom).' : 'Connect your Phantom wallet to launch a coin. Logging in is free — you only sign a message.'),
         connect, err),
@@ -1412,6 +1477,12 @@ async function launchPage(id) {
   };
   api('/launch/quote').then((q) => { quote = q; paintFee(); }).catch((e) => { fee.textContent = e.message; });
   devBuy.addEventListener('input', paintFee);
+
+  const paste = launchPasteCard(false, ([row]) => {
+    name.value = row.name; symbol.value = row.symbol; desc.value = row.description || '';
+    website.value = row.website || ''; twitter.value = row.twitter || ''; telegram.value = row.telegram || '';
+    devBuy.value = String(row.devBuySol || 0); paintFee();
+  });
 
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault(); err.textContent = '';
@@ -1439,10 +1510,270 @@ async function launchPage(id) {
   fee, err,
   h('div', { style: { marginTop: '16px' } }, submit));
 
-  app.replaceChildren(launchHead(),
+  app.replaceChildren(launchHead(), launchTabs('single'), paste,
     h('div', { class: 'card' }, form),
     h('p', { class: 'note' }, `The €${cfg.launch.feeEur} launch fee is a non-refundable service fee paid in SOL to the TDEX wallet. The coin itself is created and owned by your wallet on pump.fun; supply, decimals and the bonding curve are set by pump. Coins launched here appear in pump.fun and on DexScreener once indexed.`),
     recent);
+}
+
+// ---------- batch launch: up to LAUNCH_MAX_BATCH coins, one fee transfer, one Phantom signature per coin ----------
+async function launchBatchFormPage() {
+  const max = cfg.launch.maxBatch;
+  const head = h('div', { class: 'page-head' },
+    h('span', { class: 'eyebrow' }, 'Launch · batch'),
+    h('h1', null, `Create up to ${max} coins.`, h('br'), h('span', { class: 'grad' }, 'In one go.')),
+    h('p', { class: 'lead' }, `Fill the batch (or paste a list), pay every launch fee in one SOL transfer and confirm each creation in Phantom. Each coin still pays its own Solana network + rent (≈ ${cfg.launch.estRentSol} SOL) and its optional dev buy.`));
+
+  const err = h('p', { class: 'error' });
+  if (!me || me.kind !== 'solana') {
+    const connect = h('button', { class: 'btn primary', onclick: async () => {
+      err.textContent = ''; connect.disabled = true;
+      try { me = await wallet.login('solana', api); drawHeader(); go('/launch/batch'); }
+      catch (e) { err.textContent = e.message; connect.disabled = false; }
+    } }, me ? 'Switch to Phantom' : 'Connect Phantom');
+    return app.replaceChildren(head, launchTabs('batch'),
+      h('div', { class: 'card launch-connect' },
+        h('p', null, me ? 'You are logged in with MetaMask. Launching coins needs a Solana wallet (Phantom).' : 'Connect your Phantom wallet to launch coins. Logging in is free — you only sign a message.'),
+        connect, err));
+  }
+
+  let quote = null;
+  const slots = [];
+  const paintFee = () => {
+    if (!quote) return;
+    const filled = slots.filter((s) => s.filled());
+    const n = filled.length;
+    const fee = cfg.launch.feeEur * n;
+    const commission = quote.commissionSol * n;
+    const rent = cfg.launch.estRentSol * n;
+    const dev = filled.reduce((a, s) => a + Math.max(0, Number(s.devBuy.value) || 0), 0);
+    const total = commission + rent + dev;
+    feeEl.replaceChildren(
+      h('b', null, n ? `${n} × €${cfg.launch.feeEur} = €${fee.toFixed(2)} ≈ ${commission.toFixed(4)} SOL` : `${cfg.launch.feeEur} € per coin · ${commission.toFixed(4)} SOL each`),
+      ` (SOL ≈ €${quote.solEur.toFixed(2)})`, h('br'),
+      `Network + rent ≈ ${rent.toFixed(4)} SOL`, dev > 0 ? ` · dev buys ${dev} SOL (stay in your tokens)` : ' · no dev buy', h('br'),
+      h('b', null, `Have ≈ ${total.toFixed(4)} SOL in your wallet`), ' plus a little extra for network fees.');
+  };
+  const feeEl = h('p', { class: 'fee-line' }, 'Loading live SOL price…');
+  api('/launch/quote').then((q) => { quote = q; paintFee(); }).catch((e) => { feeEl.textContent = e.message; });
+
+  for (let i = 0; i < max; i++) {
+    const name = h('input', { maxlength: 32, placeholder: 'e.g. Dolphin Coin', autocomplete: 'off' });
+    const symbol = h('input', { maxlength: 10, placeholder: 'DOLPH', autocomplete: 'off', spellcheck: false });
+    const desc = h('textarea', { rows: 2, maxlength: 500, placeholder: 'What is this coin about? (optional)' });
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+    const website = h('input', { type: 'url', placeholder: 'https://' });
+    const twitter = h('input', { type: 'url', placeholder: 'https://x.com/…' });
+    const telegram = h('input', { type: 'url', placeholder: 'https://t.me/…' });
+    const devBuy = h('input', { type: 'number', min: 0, max: cfg.launch.maxDevBuySol, step: 0.05, value: '0' });
+    const sub = h('small', { class: 'soft launch-slot-sub' }, 'empty');
+    const clear = h('button', { type: 'button', class: 'btn quiet small-btn', onclick: (e) => {
+      e.preventDefault(); e.stopPropagation();
+      for (const el of [name, symbol, desc, website, twitter, telegram]) el.value = '';
+      devBuy.value = '0'; file.value = '';
+      sub.textContent = 'empty'; paintFee();
+    } }, 'Clear');
+    const slot = {
+      i, name, symbol, desc, file, website, twitter, telegram, devBuy,
+      filled: () => Boolean(name.value.trim() || symbol.value.trim() || desc.value.trim() || website.value.trim() || twitter.value.trim() || telegram.value.trim() || Number(devBuy.value) > 0 || file.files[0]),
+      clear: () => { for (const el of [name, symbol, desc, website, twitter, telegram]) el.value = ''; devBuy.value = '0'; file.value = ''; },
+      set: (row) => {
+        name.value = row.name || ''; symbol.value = row.symbol || ''; desc.value = row.description || '';
+        website.value = row.website || ''; twitter.value = row.twitter || ''; telegram.value = row.telegram || '';
+        devBuy.value = String(row.devBuySol || 0);
+      },
+      paintSub: () => {
+        const n = name.value.trim(), s = symbol.value.trim().replace(/^\$/, '').toUpperCase();
+        sub.textContent = n || s ? `${s ? '$' + s : ''}${s && n ? ' — ' : ''}${n}` : 'empty';
+      },
+    };
+    const touch = () => { slot.paintSub(); paintFee(); };
+    for (const el of [name, symbol, desc, website, twitter, telegram, devBuy]) el.addEventListener('input', touch);
+    file.addEventListener('change', touch);
+    slot.el = h('details', { class: 'card launch-slot', open: i === 0 },
+      h('summary', null, h('b', null, `Coin ${i + 1}`), sub, clear),
+      h('div', { class: 'launch-slot-grid' },
+        h('label', null, 'Name', name),
+        h('label', null, 'Ticker', symbol),
+        h('label', { class: 'span-2' }, 'Description (optional)', desc),
+        h('label', null, 'Image (optional, PNG/JPG/WebP)', file),
+        h('label', null, `Dev buy in SOL (optional, 0–${cfg.launch.maxDevBuySol})`, devBuy),
+        h('label', null, 'Website (optional)', website),
+        h('label', null, 'X / Twitter (optional)', twitter),
+        h('label', null, 'Telegram (optional)', telegram)));
+    slots.push(slot);
+  }
+
+  const paste = launchPasteCard(true, (rows) => {
+    for (const s of slots) { s.clear(); s.paintSub(); }
+    rows.forEach((row, i) => slots[i].set(row));
+    slots.forEach((s) => s.paintSub());
+    paintFee();
+  });
+
+  const submit = h('button', { class: 'btn primary', type: 'submit' }, 'Launch batch');
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = '';
+    if (!quote) { err.textContent = 'Still loading the live fee, try again in a second.'; return; }
+    const filled = slots.filter((s) => s.filled());
+    if (!filled.length) { err.textContent = 'Fill in at least one coin (or paste a list above).'; return; }
+    for (const s of filled) {
+      if (!s.name.value.trim()) { err.textContent = `Coin ${s.i + 1}: give it a name.`; return; }
+      if (!s.symbol.value.trim()) { err.textContent = `Coin ${s.i + 1}: give it a ticker.`; return; }
+    }
+    submit.disabled = true; submit.textContent = 'Preparing…';
+    try {
+      const coins = [];
+      for (const s of filled) {
+        let image;
+        if (s.file.files[0]) image = await blobToDataUrl(await shrinkImage(s.file.files[0], 512, 512, 0.9));
+        coins.push({
+          name: s.name.value.trim(), symbol: s.symbol.value.trim(), description: s.desc.value.trim(),
+          website: s.website.value.trim(), twitter: s.twitter.value.trim(), telegram: s.telegram.value.trim(),
+          devBuySol: Math.max(0, Number(s.devBuy.value) || 0), image,
+        });
+      }
+      const created = await api('/launch/batch', { coins });
+      go(`/launch/batch/${created.id}?go=1`);
+    } catch (x) { err.textContent = x.message; submit.disabled = false; submit.textContent = 'Launch batch'; }
+  } },
+  slots.map((s) => s.el), feeEl, err,
+  h('div', { style: { marginTop: '14px' } }, submit));
+
+  app.replaceChildren(head, launchTabs('batch'), paste, form,
+    h('p', { class: 'note' }, `The launch fee (€${cfg.launch.feeEur} per coin) is a non-refundable service fee paid in SOL to the TDEX wallet in one transfer for the whole batch. Each coin is created and owned by your wallet on pump.fun; supply, decimals and the bonding curve are set by pump. If one coin fails you can retry it without paying the fee again.`));
+}
+
+async function launchBatchStatusPage(id, auto) {
+  document.title = `Batch launch — ${cfg.site}`;
+  const head = h('div', { class: 'page-head' },
+    h('span', { class: 'eyebrow' }, 'Launch · batch'),
+    h('h1', null, 'Batch ', h('span', { class: 'grad' }, 'launch')));
+  let batch;
+  try { batch = await api(`/launch/batch/${id}`); }
+  catch (e) { app.replaceChildren(head, launchTabs('batch'), h('p', { class: 'bad' }, e.message)); return; }
+  let timer = null, busy = false, errMsg = '', stepMsg = '';
+  const stopPolling = () => { if (timer) { clearInterval(timer); timer = null; } };
+  cleanup = () => stopPolling();
+  const box = h('div');
+  const sigOf = (b) => `${b.paid}|${b.payTx || ''}|${b.launches.map((l) => `${l.id}:${l.status}:${l.error || ''}:${l.createTx || ''}`).join(',')}`;
+  const anySubmitted = () => batch.launches.some((l) => l.status === 'submitted');
+  const left = () => batch.launches.filter((l) => l.status === 'paid' || l.status === 'failed');
+  const LABEL = { draft: 'Unpaid', paid: 'Ready', submitted: 'Sending…', confirmed: 'Live', failed: 'Failed' };
+
+  const coinRow = (l) => h('div', { class: `launch-batch-row ${l.status}` },
+    launchImg(l, 'logo launch-logo sm'),
+    h('div', { class: 'lb-main' },
+      h('div', null, h('b', null, `$${l.symbol}`), ' ', h('span', { class: 'soft' }, l.name)),
+      h('div', { class: 'soft small' },
+        l.status === 'confirmed' ? `Mint: ${short(l.mint)}`
+          : l.status === 'failed' ? (l.error || 'The creation failed.')
+            : l.status === 'draft' ? 'Waiting for the batch payment'
+              : l.status === 'paid' ? 'Ready — confirm in Phantom when creating' : 'Sent to Solana, waiting for confirmation…')),
+    h('span', { class: `lb-chip ${l.status}` }, LABEL[l.status] || l.status),
+    l.status === 'confirmed' ? h('div', { class: 'row launch-links lb-links' },
+      h('a', { class: 'btn quiet small-btn', href: l.pumpUrl, target: '_blank', rel: 'noopener' }, 'pump.fun'),
+      h('a', { class: 'btn quiet small-btn', href: l.dexscreenerUrl, target: '_blank', rel: 'noopener' }, 'DexScreener'),
+      h('a', { class: 'btn quiet small-btn', href: `${l.explorer}/account/${l.mint}`, target: '_blank', rel: 'noopener' }, 'Solscan'),
+      h('a', { class: 'btn quiet small-btn', href: `/solana/${l.mint}`, onclick: (e) => { e.preventDefault(); go(`/solana/${l.mint}`); } }, 'TDEX')) : null);
+
+  const paint = () => {
+    const actions = [];
+    if (batch.owner) {
+      if (!batch.paid) {
+        actions.push(h('button', { class: 'btn primary', disabled: busy || !!stepMsg, onclick: run },
+          busy || stepMsg ? 'Working…' : `Pay batch fee (€${batch.feeEurTotal.toFixed(2)} ≈ ${batch.commissionSol.toFixed(4)} SOL)`));
+      } else {
+        const pending = left().length;
+        if (pending) {
+          const started = batch.launches.some((l) => l.status === 'confirmed' || l.status === 'submitted');
+          actions.push(h('button', { class: 'btn primary', disabled: busy || !!stepMsg, onclick: run },
+            busy || stepMsg ? 'Working…' : `${started ? 'Create the rest' : 'Create all in Phantom'} (${pending})`));
+        }
+      }
+    }
+    let statusText = '';
+    if (!batch.owner) statusText = batch.paid ? 'The creator is creating the coins…' : 'Waiting for the creator to pay the batch fee.';
+    else if (!batch.paid && !busy) statusText = 'Pay the batch fee in Phantom (one transfer for every coin), then sign each coin creation.';
+    else if (batch.paid && !busy && left().length) statusText = 'Fee paid. Press the button to sign the creation of the remaining coins in Phantom, one after another.';
+    else if (batch.paid && anySubmitted()) statusText = 'Transactions sent to Solana — waiting for confirmation…';
+    else if (batch.paid && !left().length && !batch.launches.some((l) => l.status === 'submitted')) statusText = 'All coins in this batch are live on pump.fun.';
+    box.replaceChildren(h('div', { class: 'card launch-status' },
+      h('div', { class: 'launch-batch-head' },
+        h('div', null, h('b', null, `${batch.launches.length} coin${batch.launches.length === 1 ? '' : 's'} in this batch`), ' ',
+          h('span', { class: 'soft' }, batch.paid ? '· fee paid' : '· payment pending')),
+        h('div', { class: 'soft small' }, `€${batch.feeEurTotal.toFixed(2)} (${batch.launches.length} × €${batch.feeEur.toFixed(2)}) ≈ ${batch.commissionSol.toFixed(4)} SOL · SOL ≈ €${batch.solEur.toFixed(2)}`)),
+      stepMsg ? h('p', { class: 'launch-step-msg' }, stepMsg) : null,
+      (!busy && errMsg) ? h('p', { class: 'launch-err' }, errMsg) : null,
+      statusText ? h('p', { class: 'note' }, statusText) : null,
+      actions.length ? h('div', { class: 'row launch-links' }, actions) : null,
+      h('div', { class: 'launch-batch-list' }, batch.launches.map(coinRow))));
+  };
+
+  const refresh = async () => {
+    try {
+      const fresh = await api(`/launch/batch/${id}`);
+      if (sigOf(fresh) !== sigOf(batch)) { batch = fresh; paint(); }
+    } catch { /* RPC hiccup: poll again */ }
+    if (!anySubmitted() && !busy) stopPolling();
+  };
+  const ensurePolling = () => {
+    if (anySubmitted()) { if (!timer) timer = setInterval(refresh, 2500); }
+    else if (!busy) stopPolling();
+  };
+
+  const run = async () => {
+    if (busy) return;
+    busy = true; errMsg = ''; stepMsg = ''; paint();
+    const attempted = new Set();
+    try {
+      if (!batch.paid) {
+        stepMsg = 'Confirm the batch fee payment in Phantom…'; paint();
+        const p = await api(`/launch/batch/${id}/pay-tx`, {});
+        if (p.paid) {
+          batch = await api(`/launch/batch/${id}`);
+        } else {
+          const sig = await wallet.sendSolana(me, p.transaction);
+          stepMsg = 'Waiting for the payment to land on Solana…'; paint();
+          let ok = false, lastErr;
+          for (let i = 0; i < 10; i++) {
+            try { batch = await api(`/launch/batch/${id}/pay`, { signature: sig }); ok = true; break; }
+            catch (e) { lastErr = e; if (!/not found yet/i.test(e.message)) break; await launchSleep(1500); }
+          }
+          if (!ok) throw lastErr || new Error('Payment not confirmed yet. Reload in a moment.');
+        }
+      }
+      const todo = () => batch.launches.filter((l) => (l.status === 'paid' || l.status === 'failed') && !attempted.has(l.id));
+      const total = todo().length;
+      let n = 0;
+      while (todo().length) {
+        const coin = todo()[0];
+        attempted.add(coin.id);
+        n++;
+        stepMsg = `$${coin.symbol}: building the pump.fun transaction…`; paint();
+        const built = await api(`/launch/${coin.id}/build`, {});
+        stepMsg = `Confirm in Phantom to create $${coin.symbol} (${n} of ${total})…`; paint();
+        const signed = await wallet.signSolanaTx(me, built.transaction);
+        stepMsg = `Sending $${coin.symbol} to Solana…`; paint();
+        await api(`/launch/${coin.id}/submit`, signed);
+        batch = await api(`/launch/batch/${id}`);
+        paint();
+      }
+    } catch (e) {
+      errMsg = e.message;
+      try { batch = await api(`/launch/batch/${id}`); } catch { /* keep the last state */ }
+    }
+    busy = false; stepMsg = ''; paint();
+    ensurePolling();
+  };
+
+  app.replaceChildren(head, launchTabs('batch'), box);
+  paint();
+  ensurePolling();
+  if (auto && batch.owner) {
+    history.replaceState(null, '', `/launch/batch/${id}`);
+    if (!batch.paid || left().length) run();
+  }
 }
 
 async function launchStatusPage(id, auto) {
@@ -1478,8 +1809,10 @@ async function launchStatusPage(id, auto) {
     const s = launch.status;
     const actions = [];
     if (launch.owner) {
-      if (s === 'draft') actions.push(h('button', { class: 'btn primary', disabled: busy || !!(stepMsg), onclick: run }, busy || stepMsg ? 'Paying…' : `Pay launch fee (${launch.commissionSol.toFixed(4)} SOL)`));
+      if (s === 'draft' && launch.batchId) actions.push(h('a', { class: 'btn primary', href: `/launch/batch/${launch.batchId}`, onclick: (e) => { e.preventDefault(); go(`/launch/batch/${launch.batchId}`); } }, 'Go to the batch to pay'));
+      else if (s === 'draft') actions.push(h('button', { class: 'btn primary', disabled: busy || !!(stepMsg), onclick: run }, busy || stepMsg ? 'Paying…' : `Pay launch fee (${launch.commissionSol.toFixed(4)} SOL)`));
       if (s === 'paid' || s === 'failed') actions.push(h('button', { class: 'btn primary', disabled: busy || !!(stepMsg), onclick: run }, busy || stepMsg ? 'Working…' : (s === 'failed' ? 'Try creating the coin again' : 'Create the coin in Phantom')));
+      if (launch.batchId && s !== 'draft') actions.push(h('a', { class: 'btn quiet', href: `/launch/batch/${launch.batchId}`, onclick: (e) => { e.preventDefault(); go(`/launch/batch/${launch.batchId}`); } }, 'View batch'));
     }
     if (s === 'confirmed') {
       actions.push(
@@ -1490,6 +1823,7 @@ async function launchStatusPage(id, auto) {
     }
     let statusText = '';
     if (s === 'draft' && !launch.owner) statusText = 'Waiting for the creator to pay the launch fee.';
+    if (s === 'draft' && launch.owner && launch.batchId) statusText = 'This coin is part of a batch: pay the batch fee from the batch page.';
     if (s === 'submitted') statusText = 'Sent to Solana — waiting for confirmation…';
     if (s === 'paid' && !busy && launch.owner) statusText = 'Fee received. Confirm the creation transaction in Phantom.';
     if (s === 'failed' && !busy) statusText = 'The last attempt did not land. Your launch fee is paid, so you can try again without paying it twice.';
@@ -1562,7 +1896,7 @@ async function launchStatusPage(id, auto) {
   if (launch.status === 'submitted') startPolling();
   if (auto && launch.owner && !busy) {
     history.replaceState(null, '', `/launch/${id}`);
-    if (launch.status === 'draft' || launch.status === 'paid') run();
+    if (launch.status === 'paid' || (launch.status === 'draft' && !launch.batchId)) run();
   }
 }
 
@@ -1894,13 +2228,13 @@ async function route() {
   if (cleanup) { cleanup(); cleanup = null; }
   drawHeader();
   const parts = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-  const [a, b] = parts;
+  const [a, b, c] = parts;
   if (!a) return homePage();
   if (a === 'explore') return explorePage();
   if (a === 'portfolio') return portfolioPage();
   if (a === 'stats') return statsPage();
   if (a === 'login') return loginPage();
-  if (a === 'launch') return launchPage(b);
+  if (a === 'launch') return launchPage(b, c);
   if (a === 'list') return listPage();
   if (a === 'account') return accountPage();
   if (a === 'how') return howPage();

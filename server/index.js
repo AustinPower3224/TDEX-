@@ -80,6 +80,7 @@ app.get('/api/config', async () => ({
     feeEur: config.launchFeeEur,
     estRentSol: config.launchEstRentSol,
     maxDevBuySol: config.launchMaxDevBuySol,
+    maxBatch: config.launchMaxBatch,
   },
 }));
 
