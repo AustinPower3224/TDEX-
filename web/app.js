@@ -1410,6 +1410,42 @@ function launchPasteCard(multi, onFill) {
       : 'Paste one line in the same format to fill this form at once: name | ticker | description | dev buy SOL | website | x | telegram.'),
     ta, h('div', { class: 'launch-paste-actions' }, btn, msg));
 }
+function launchAiCard(multi, onFill) {
+  const max = multi ? cfg.launch.maxBatch : 1;
+  const ta = h('textarea', { rows: multi ? 3 : 2, spellcheck: false, placeholder: multi
+    ? 'https://x.com/user/status/1234567890\nhttps://x.com/other/status/9876543210\n(or the tweet text — one tweet per line)'
+    : 'https://x.com/user/status/1234567890 — or paste the tweet text' });
+  const hint = h('input', { maxlength: 200, autocomplete: 'off', placeholder: 'Optional angle (e.g. "space dolphin", "funny", "for cat lovers")' });
+  const msg = h('p', { class: 'soft small launch-paste-msg' });
+  const btn = h('button', { type: 'button', class: 'btn primary small-btn', onclick: async () => {
+    msg.textContent = ''; msg.classList.remove('bad');
+    const lines = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const urls = lines.filter((l) => /^https?:\/\//i.test(l));
+    let tweets;
+    if (urls.length) tweets = urls.slice(0, max).map((url) => ({ url }));
+    else if (multi) tweets = lines.filter((l) => l.length >= 2).slice(0, max).map((text) => ({ text }));
+    else if (ta.value.trim().length >= 2) tweets = [{ text: ta.value.trim().slice(0, 2000) }];
+    else tweets = [];
+    if (!tweets.length) { msg.textContent = 'Paste one or more tweet links (or the tweet text) first.'; return; }
+    btn.disabled = true; const old = btn.textContent; btn.textContent = 'Generating…';
+    try {
+      const r = await api('/launch/ai', { tweets, hint: hint.value.trim() });
+      if (!r.coins?.length) throw new Error('The AI returned no coins. Try again.');
+      const used = Math.min(r.coins.length, max);
+      onFill(r.coins.slice(0, used));
+      msg.textContent = r.ai
+        ? `Done — filled ${used} coin${used === 1 ? '' : 's'} with AI. Check and edit anything below.`
+        : 'The free AI was busy, so the coin was built straight from the tweet text. Edit anything below or try again.';
+    } catch (e) { msg.textContent = e.message; msg.classList.add('bad'); }
+    btn.disabled = false; btn.textContent = old;
+  } }, 'Generate with AI');
+  return h('div', { class: 'card launch-paste launch-ai' },
+    h('b', null, multi ? 'Create with AI from X (Twitter) — whole batch' : 'Create with AI from X (Twitter)'),
+    h('p', { class: 'soft small' }, multi
+      ? `Paste up to ${max} tweet links (one per line) or the tweet text (one tweet per line); a free AI writes the name, ticker and description of each coin and fills the slots below. You can still edit everything and add images.`
+      : 'Paste a tweet link or the tweet text; a free AI writes the coin name, ticker and description for you. You can still edit everything.'),
+    ta, hint, h('div', { class: 'launch-paste-actions' }, btn, msg));
+}
 
 function launchCard(l) {
   return h('a', { class: 'launch-card', href: `/launch/${l.id}`, onclick: (e) => { e.preventDefault(); go(`/launch/${l.id}`); } },
@@ -1478,11 +1514,13 @@ async function launchPage(id, sub) {
   api('/launch/quote').then((q) => { quote = q; paintFee(); }).catch((e) => { fee.textContent = e.message; });
   devBuy.addEventListener('input', paintFee);
 
-  const paste = launchPasteCard(false, ([row]) => {
-    name.value = row.name; symbol.value = row.symbol; desc.value = row.description || '';
+  const fill = (row) => {
+    name.value = row.name || ''; symbol.value = row.symbol || ''; desc.value = row.description || '';
     website.value = row.website || ''; twitter.value = row.twitter || ''; telegram.value = row.telegram || '';
     devBuy.value = String(row.devBuySol || 0); paintFee();
-  });
+  };
+  const ai = cfg.launch.ai ? launchAiCard(false, ([row]) => fill(row)) : null;
+  const paste = launchPasteCard(false, ([row]) => fill(row));
 
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault(); err.textContent = '';
@@ -1510,7 +1548,7 @@ async function launchPage(id, sub) {
   fee, err,
   h('div', { style: { marginTop: '16px' } }, submit));
 
-  app.replaceChildren(launchHead(), launchTabs('single'), paste,
+  app.replaceChildren(launchHead(), launchTabs('single'), ai, paste,
     h('div', { class: 'card' }, form),
     h('p', { class: 'note' }, `The €${cfg.launch.feeEur} launch fee is a non-refundable service fee paid in SOL to the TDEX wallet. The coin itself is created and owned by your wallet on pump.fun; supply, decimals and the bonding curve are set by pump. Coins launched here appear in pump.fun and on DexScreener once indexed.`),
     recent);
@@ -1604,12 +1642,14 @@ async function launchBatchFormPage() {
     slots.push(slot);
   }
 
-  const paste = launchPasteCard(true, (rows) => {
+  const fillSlots = (rows) => {
     for (const s of slots) { s.clear(); s.paintSub(); }
     rows.forEach((row, i) => slots[i].set(row));
     slots.forEach((s) => s.paintSub());
     paintFee();
-  });
+  };
+  const ai = cfg.launch.ai ? launchAiCard(true, fillSlots) : null;
+  const paste = launchPasteCard(true, fillSlots);
 
   const submit = h('button', { class: 'btn primary', type: 'submit' }, 'Launch batch');
   const form = h('form', { onsubmit: async (e) => {
@@ -1640,7 +1680,7 @@ async function launchBatchFormPage() {
   slots.map((s) => s.el), feeEl, err,
   h('div', { style: { marginTop: '14px' } }, submit));
 
-  app.replaceChildren(head, launchTabs('batch'), paste, form,
+  app.replaceChildren(head, launchTabs('batch'), ai, paste, form,
     h('p', { class: 'note' }, `The launch fee (€${cfg.launch.feeEur} per coin) is a non-refundable service fee paid in SOL to the TDEX wallet in one transfer for the whole batch. Each coin is created and owned by your wallet on pump.fun; supply, decimals and the bonding curve are set by pump. If one coin fails you can retry it without paying the fee again.`));
 }
 

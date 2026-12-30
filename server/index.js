@@ -9,6 +9,7 @@ import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { registerCommunity } from './community.js';
 import { registerLaunch } from './launch.js';
+import { registerLaunchAi } from './launch-ai.js';
 import { syncSolanaPayments } from './payments.js';
 import { searchPools, poolByAddress, poolForToken, poolsForToken, trades, tokenInfo, checkToken, networkOf, boards, screener } from './market.js';
 import { safetyFor, safetyBatch } from './safety.js';
@@ -81,6 +82,7 @@ app.get('/api/config', async () => ({
     estRentSol: config.launchEstRentSol,
     maxDevBuySol: config.launchMaxDevBuySol,
     maxBatch: config.launchMaxBatch,
+    ai: config.aiEnabled,
   },
 }));
 
@@ -264,6 +266,7 @@ registerAuth(app);
 registerOrders(app);
 registerCommunity(app);
 registerLaunch(app);
+registerLaunchAi(app);
 registerAdmin(app);
 registerPublicApi(app);
 

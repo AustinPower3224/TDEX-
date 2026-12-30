@@ -41,6 +41,12 @@ export const config = {
   launchMaxBatch: Math.max(1, Math.min(10, Math.trunc(Number(env('LAUNCH_MAX_BATCH', '5')) || 5))),
   launchPriorityFeeMicroLamports: Math.max(0, Number(env('LAUNCH_PRIORITY_FEE_MICRO_LAMPORTS', '1000000')) || 0),
   launchEstRentSol: Math.max(0, Number(env('LAUNCH_EST_RENT_SOL', '0.015')) || 0.015),
+  // "Create with AI from X/Twitter" helper. Key-less Pollinations by default; any OpenAI-compatible endpoint can be
+  // plugged in with AI_API_URL / AI_API_KEY / AI_MODEL (e.g. a free Groq or Gemini key).
+  aiEnabled: env('AI_ENABLED', 'true') !== 'false',
+  aiApiUrl: env('AI_API_URL', '').trim(),
+  aiApiKey: env('AI_API_KEY', '').trim(),
+  aiModel: env('AI_MODEL', '').trim(),
 };
 
 export const USDC = {

@@ -1014,6 +1014,8 @@ footer {
 .launch-paste { max-width: 760px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; }
 .launch-paste textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; resize: vertical; }
 .launch-paste-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.launch-ai input { width: 100%; }
+.launch-ai .launch-paste-actions .btn { flex: none; }
 .launch-paste-msg { margin: 0; }
 .launch-slot { margin-bottom: 12px; }
 .launch-slot summary { cursor: pointer; display: flex; align-items: center; gap: 8px; list-style: none; }
