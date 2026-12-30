@@ -65,6 +65,7 @@ export async function metaForPath(rawPath) {
 
   const simple = {
     explore: ['Explore live pairs', 'Trending, new pairs, gainers and losers across every chain. Click any row for the chart, stats, trades and story.'],
+    chat: ['AI assistant chat', `Chat with the ${site} AI assistant: a friendly guide for coin listings, pump.fun launches and boosts, plus casual conversation. Free, in English, clearly labelled as AI.`],
     stats: ['Live stats', `Paid listings, boosts and USDC volume counted on-chain. Listing price $${config.prices.info}.`],
     list: [`List your coin — $${config.prices.info}`, `Add your coin's story, links, logo and banner and get promoted across ${site}. Pay in USDC on Solana — no wallet connection needed.`],
     how: ['How it works', `How paid coin listings, USDC checkout, ads and boosts work on ${site}.`],
@@ -326,6 +327,7 @@ export async function sitemapXml() {
   const urls = [
     { loc: `${base}/`, pri: '1.0', freq: 'hourly' },
     { loc: `${base}/explore`, pri: '0.9', freq: 'hourly' },
+    { loc: `${base}/chat`, pri: '0.7', freq: 'weekly' },
     { loc: `${base}/stats`, pri: '0.6', freq: 'daily' },
     { loc: `${base}/list`, pri: '0.8', freq: 'weekly' },
     { loc: `${base}/how`, pri: '0.6', freq: 'monthly' },

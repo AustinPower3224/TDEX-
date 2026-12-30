@@ -1312,3 +1312,55 @@ footer .foot-copy { color: #5f708c; }
   .ag-avatar-full { width: 146px; height: 161px; margin-bottom: -26px; }
   .ag-id b { font-size: 18px; }
 }
+
+/* ---------- dedicated /chat page (embedded assistant) ---------- */
+.ag-page { max-width: 920px; margin: 0 auto; }
+.ag-page-chat { margin-top: 4px; }
+.ag-panel.ag-embed {
+  position: relative; right: auto; bottom: auto; left: auto; width: 100%; max-width: 900px;
+  height: min(76vh, 760px); height: min(76dvh, 760px); min-height: 520px; margin: 0 auto;
+  border-radius: 24px; transform-origin: center top;
+  background: linear-gradient(180deg, rgba(13, 20, 42, 0.985), rgba(6, 10, 24, 0.995));
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(63, 240, 201, 0.07), 0 0 60px rgba(63, 240, 201, 0.08);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.ag-panel.ag-embed .ag-head { height: 300px; }
+.ag-panel.ag-embed .ag-avatar-full { width: 304px; height: 350px; margin-bottom: -50px; }
+.ag-panel.ag-embed .ag-id { left: 24px; bottom: 18px; }
+.ag-panel.ag-embed .ag-id b { font-size: 28px; }
+.ag-panel.ag-embed .ag-id small { font-size: 12.5px; }
+.ag-panel.ag-embed .ag-head-actions { top: 14px; right: 14px; gap: 8px; }
+.ag-panel.ag-embed .ag-icon-btn { width: 38px; height: 38px; }
+.ag-panel.ag-embed .ag-icon-btn svg { width: 18px; height: 18px; }
+.ag-panel.ag-embed .ag-status { right: 16px; bottom: 16px; font-size: 12px; padding: 4px 11px; }
+.ag-panel.ag-embed .ag-msgs { padding: 20px 22px 10px; gap: 11px; }
+.ag-panel.ag-embed .ag-msg { font-size: 14.5px; max-width: 76%; padding: 10px 14px; border-radius: 17px; }
+.ag-panel.ag-embed .ag-chips { padding: 0 22px 12px; gap: 8px; }
+.ag-panel.ag-embed .ag-chip { font-size: 13px; padding: 7px 13px; }
+.ag-panel.ag-embed .ag-form { padding: 12px 16px 8px; gap: 8px; }
+.ag-panel.ag-embed .ag-input { height: 44px; font-size: 15px; padding: 0 16px; }
+.ag-panel.ag-embed .ag-form .ag-mic { width: 44px; height: 44px; }
+.ag-panel.ag-embed .ag-send { width: 44px; height: 44px; }
+.ag-panel.ag-embed .ag-note { font-size: 11.5px; padding: 2px 16px 12px; }
+@media (max-width: 640px) {
+  .ag-panel.ag-embed { height: min(74vh, 680px); height: min(74dvh, 680px); min-height: 480px; border-radius: 20px; }
+  .ag-panel.ag-embed .ag-head { height: 216px; }
+  .ag-panel.ag-embed .ag-avatar-full { width: 190px; height: 219px; margin-bottom: -8px; }
+  .ag-panel.ag-embed .ag-id { left: 16px; bottom: 12px; }
+  .ag-panel.ag-embed .ag-id b { font-size: 21px; }
+  .ag-panel.ag-embed .ag-id small { font-size: 11px; }
+  .ag-panel.ag-embed .ag-head-actions { top: 10px; right: 10px; gap: 6px; }
+  .ag-panel.ag-embed .ag-icon-btn { width: 34px; height: 34px; }
+  .ag-panel.ag-embed .ag-msgs { padding: 14px 12px 8px; gap: 9px; }
+  .ag-panel.ag-embed .ag-msg { max-width: 88%; font-size: 13.5px; padding: 9px 12px; }
+  .ag-panel.ag-embed .ag-chips { padding: 0 12px 9px; }
+  .ag-panel.ag-embed .ag-form { padding: 9px 10px 6px; }
+  .ag-panel.ag-embed .ag-input { height: 40px; font-size: 14px; }
+  .ag-panel.ag-embed .ag-send, .ag-panel.ag-embed .ag-form .ag-mic { width: 40px; height: 40px; }
+  .ag-panel.ag-embed .ag-note { padding: 2px 12px 9px; }
+}
+
+/* keep the header nav on one row now that it has one more item */
+@media (min-width: 961px) and (max-width: 1180px) {
+  .mainnav a { padding: 8px 13px; font-size: 13.5px; }
+}

@@ -1,6 +1,6 @@
-// Nova, the TDEX assistant widget: an anime-style SVG avatar with expressions, blinking and lip movement,
-// free key-less chat through POST /api/agent/chat, optional browser voice (SpeechSynthesis) and voice input.
-// No external scripts, fonts or assets: everything here is self-hosted so the strict CSP stays untouched.
+// Nova, the TDEX assistant: a self-hosted anime-style SVG avatar with expressions, blinking and lip movement.
+// English-only UI and voice; chat through POST /api/agent/chat; optional browser voice via speechSynthesis
+// and voice input via SpeechRecognition. No external scripts, fonts or assets, so the strict CSP stays untouched.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -11,6 +11,7 @@ function el(tag, attrs = {}, ...kids) {
     if (k === 'class') node.className = v;
     else if (k === 'text') node.textContent = v;
     else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+    else if (k === 'html') node.innerHTML = v;
     else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
     else if (k in node) node[k] = v;
     else node.setAttribute(k, v);
@@ -38,7 +39,7 @@ const iconMic = () => svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', stroke:
   svgEl('rect', { x: '9', y: '3', width: '6', height: '11', rx: '3' }),
   svgEl('path', { d: 'M5 11a7 7 0 0 0 14 0M12 18v3' }));
 const iconSpeaker = (on) => svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
-  svgEl('path', { d: 'M4 9.5v5h3.5L12 18V6L7.5 9.5H4Z', fill: 'currentColor', 'stroke': 'none' }),
+  svgEl('path', { d: 'M4 9.5v5h3.5L12 18V6L7.5 9.5H4Z', fill: 'currentColor', stroke: 'none' }),
   on ? svgEl('path', { d: 'M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.5a8 8 0 0 1 0 11' }) : svgEl('path', { d: 'M16 9.5l5 5m0-5-5 5' }));
 
 // ---------- avatar ----------
@@ -196,11 +197,10 @@ function createAvatar(prefix) {
   }
 
   setMood('calm');
-
   return { root, setMood, setMouth, setBlink };
 }
 
-// ---------- voices ----------
+// ---------- English voice (browser speech synthesis, free and local) ----------
 let voiceCache = [];
 function loadVoices() {
   try { voiceCache = ('speechSynthesis' in window) ? window.speechSynthesis.getVoices() || [] : []; } catch { voiceCache = []; }
@@ -210,27 +210,25 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   try { window.speechSynthesis.addEventListener('voiceschanged', loadVoices); } catch { /* older browsers */ }
 }
 
-function pickVoice(lang) {
+function pickVoice() {
   if (!voiceCache.length) loadVoices();
-  const want = String(lang || '').slice(0, 2).toLowerCase();
-  const same = voiceCache.filter((v) => String(v.lang || '').toLowerCase().replace('_', '-').startsWith(want));
-  if (!same.length) return null;
-  const prefer = want === 'es'
-    ? /m[oó]nica|paulina|sabina|helena|laura|elvira|marisol|estrella|female|mujer|google espa|spanish/i
-    : /samantha|jenny|aria|zira|susan|sonia|libby|female|google uk english female|google us english/i;
-  return same.find((v) => prefer.test(`${v.name} ${v.lang}`)) || same[0];
-}
-
-function detectLang(text) {
-  const s = ` ${String(text || '').toLowerCase()} `;
-  const es = (s.match(/[ñ¿¡áéíóúü]/g) || []).length * 3 + (s.match(/\b(el|la|los|las|que|de|para|con|una|un|es|estás|puedo|hola|gracias|soy|tu|tus|muy|pero)\b/g) || []).length;
-  const en = (s.match(/\b(the|you|your|and|to|of|is|are|with|for|can|how|what|hello|thanks|i'm|it's|just|about)\b/g) || []).length;
-  return en > es ? 'en' : 'es';
+  const en = voiceCache.filter((v) => /^en([-_]|$)/i.test(String(v.lang || '')));
+  if (!en.length) return null;
+  const rank = (v) => {
+    const n = `${v.name} ${v.lang}`;
+    let score = 0;
+    if (/^en[-_]us/i.test(v.lang)) score += 4; else if (/^en[-_]gb/i.test(v.lang)) score += 3; else score += 1;
+    if (/aria|jenny|samantha|google us english|google uk english female|zira|libby|sonia|michelle|ava|emma|female|natural/i.test(n)) score += 3;
+    if (/male|david|mark|george|daniel|alex|fred|tom/i.test(n) && !/female/i.test(n)) score -= 2;
+    if (/natural|online/i.test(n)) score += 1;
+    return score;
+  };
+  return en.slice().sort((a, b) => rank(b) - rank(a))[0];
 }
 
 function cleanForSpeech(text) {
   return String(text || '')
-    .replace(/https?:\/\/\S+/g, (m) => (detectLang(text) === 'en' ? ' link ' : ' enlace '))
+    .replace(/https?:\/\/\S+/g, ' link ')
     .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, ' ')
     .replace(/[*_`#>•]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -239,91 +237,98 @@ function cleanForSpeech(text) {
 
 function moodFor(text) {
   const s = String(text || '').toLowerCase();
-  if (/(lo siento|perd[oó]n|sorry|no puedo ayudar|no puedo hacer eso|no puedo revelar|no puedo compartir)/.test(s)) return 'sad';
-  if (/(jaja|jeje|😊|😄|😁|😉|💙|💜|✨|genial|me encanta|con gusto|claro que sí|feliz|😅|😜|🥰|🚀)/.test(s)) return 'happy';
+  if (/(lo siento|perd[oó]n|sorry|no puedo ayudar|no puedo hacer eso|no puedo revelar|no puedo compartir|i can't help with that|i cannot help with that|i can't do that|i cannot do that)/.test(s)) return 'sad';
+  if (/(jaja|jeje|haha|hehe|lol|😊|😄|😁|😉|💙|💜|✨|genial|me encanta|con gusto|claro que sí|feliz|😅|😜|🥰|🚀|happy to help|sure thing|love that|sounds fun)/.test(s)) return 'happy';
   return 'calm';
 }
 
-// ---------- widget ----------
+function readVoicePref() {
+  try { return localStorage.getItem('tdex_agent_voice') !== '0'; } catch { return true; }
+}
+function writeVoicePref(on) {
+  try { localStorage.setItem('tdex_agent_voice', on ? '1' : '0'); } catch { /* private mode */ }
+}
+
+// ---------- English UI strings ----------
 const TXT = {
-  es: {
-    pill: 'Habla con Nova', open: 'Abrir chat con la asistente IA', close: 'Cerrar chat',
-    title: 'Asistente IA', thinking: 'Pensando…', speaking: 'Hablando…', listening: 'Escuchando…',
-    placeholder: 'Escríbeme lo que quieras…', send: 'Enviar', mic: 'Hablar por micrófono', stopMic: 'Parar micrófono',
-    soundOn: 'Silenciar voz', soundOff: 'Activar voz',
-    note: 'Es una IA y puede equivocarse. Nada de esto es asesoramiento financiero.',
-    chips: ['¿Cómo listo mi moneda?', '¿Cómo lanzo en pump.fun?', '¿Cuánto cuesta?', 'Cuéntame algo de ti'],
-    err429: 'Uy, vamos muy rápido 😅 Espera un minutito y seguimos hablando.',
-    err503: 'Ahora mismo estoy descansando un poco 🙈 Prueba otra vez en un ratito.',
-    err: 'Se me fue la señal un momento 🙈 ¿Me lo repites?',
-  },
-  en: {
-    pill: 'Chat with Nova', open: 'Open chat with the AI assistant', close: 'Close chat',
-    title: 'AI assistant', thinking: 'Thinking…', speaking: 'Speaking…', listening: 'Listening…',
-    placeholder: 'Type anything…', send: 'Send', mic: 'Voice input', stopMic: 'Stop microphone',
-    soundOn: 'Mute voice', soundOff: 'Unmute voice',
-    note: 'She is an AI and can make mistakes. Nothing here is financial advice.',
-    chips: ['How do I list my coin?', 'How do I launch on pump.fun?', 'How much does it cost?', 'Tell me about yourself'],
-    err429: 'Whoa, slow down 😅 Give me a minute and let’s keep chatting.',
-    err503: 'I’m taking a little break right now 🙈 Try again in a moment.',
-    err: 'I lost signal for a second 🙈 Could you say that again?',
-  },
+  open: 'Open chat with the AI assistant',
+  close: 'Close chat',
+  title: 'AI assistant',
+  thinking: 'Thinking…',
+  speaking: 'Speaking…',
+  listening: 'Listening…',
+  placeholder: 'Type a message…',
+  send: 'Send',
+  mic: 'Voice input',
+  stopMic: 'Stop microphone',
+  soundOn: 'Mute voice',
+  soundOff: 'Unmute voice',
+  note: 'She is an AI and can make mistakes. Nothing here is financial advice.',
+  chips: ['How do I list my coin?', 'How do I launch on pump.fun?', 'How much does it cost?', 'Tell me about yourself'],
+  err429: 'Whoa, slow down 😅 Give me a minute and let’s keep chatting.',
+  err503: 'I’m taking a little break right now 🙈 Try again in a moment.',
+  err: 'I lost signal for a second 🙈 Could you say that again?',
 };
 
-export function mountAssistant(cfg) {
-  const settings = cfg && cfg.agent ? cfg.agent : {};
-  if (settings.enabled === false) return;
-  if (document.querySelector('.ag-root')) return;
-  const name = String(settings.name || 'Nova').slice(0, 24);
-  const site = String((cfg && cfg.site) || 'TDEX');
-  const uiLang = (() => { try { return (navigator.language || 'en').toLowerCase().startsWith('es') ? 'es' : 'en'; } catch { return 'en'; } })();
-  const txt = TXT[uiLang];
+// ---------- reusable chat (floating panel or embedded on /chat) ----------
+function createChat({ name, site, embedded = false, prefix, onRequestClose }) {
+  const avatar = createAvatar(prefix);
+  const avatars = [avatar];
+  let busy = false;
+  let greeted = false;
+  let statusMode = 'online';
+  let flapTimer = null;
+  let flapUntil = 0;
+  let listening = false;
+  let recognition = null;
+  let voiceOn = readVoicePref();
+  const history = [];
 
-  const voiceOn = { value: true };
-  try { voiceOn.value = localStorage.getItem('tdex_agent_voice') !== '0'; } catch { /* private mode */ }
-
-  const avatarFull = createAvatar('agp');
-  const avatarMini = createAvatar('agm');
-  const avatars = [avatarFull, avatarMini];
-  const setMoodBoth = (m) => { for (const a of avatars) a.setMood(m); };
-
-  // ----- launcher -----
-  const launcher = el('button', {
-    class: 'ag-launcher', type: 'button', 'aria-label': txt.open, 'aria-expanded': 'false',
-    onclick: () => toggle(),
-  }, el('span', { class: 'ag-launcher-avatar', 'aria-hidden': 'true' }, avatarMini.root));
-  const badge = el('span', { class: 'ag-launch-badge', 'aria-hidden': 'true' }, 'IA');
-  const pill = el('span', { class: 'ag-launch-pill', 'aria-hidden': 'true', onclick: () => toggle() }, txt.pill);
-
-  // ----- panel: header -----
+  // ----- header -----
   const statusEl = el('span', { class: 'ag-status', hidden: true });
   const voiceBtn = el('button', { class: 'ag-icon-btn', type: 'button', onclick: () => toggleVoice() });
-  const closeBtn = el('button', { class: 'ag-icon-btn', type: 'button', 'aria-label': txt.close, title: txt.close, onclick: () => toggle(false) }, iconClose());
+  function paintVoiceBtn() {
+    voiceBtn.replaceChildren(iconSpeaker(voiceOn));
+    voiceBtn.setAttribute('aria-pressed', String(voiceOn));
+    voiceBtn.setAttribute('aria-label', voiceOn ? TXT.soundOn : TXT.soundOff);
+    voiceBtn.title = voiceOn ? TXT.soundOn : TXT.soundOff;
+  }
+  paintVoiceBtn();
+
+  const actions = [voiceBtn];
+  if (!embedded) {
+    actions.push(el('button', { class: 'ag-icon-btn', type: 'button', 'aria-label': TXT.close, title: TXT.close, onclick: () => onRequestClose && onRequestClose() }, iconClose()));
+  }
   const head = el('div', { class: 'ag-head' },
-    el('div', { class: 'ag-stage', 'aria-hidden': 'true' }, el('div', { class: 'ag-avatar-full' }, avatarFull.root)),
-    el('div', { class: 'ag-head-actions' }, voiceBtn, closeBtn),
-    el('div', { class: 'ag-id' }, el('b', null, name), el('small', null, el('i', { class: 'ag-online-dot' }), el('span', null, `${txt.title} · ${site}`))),
+    el('div', { class: 'ag-stage', 'aria-hidden': 'true' }, el('div', { class: 'ag-avatar-full' }, avatar.root)),
+    el('div', { class: 'ag-head-actions' }, actions),
+    el('div', { class: 'ag-id' }, el('b', null, name), el('small', null, el('i', { class: 'ag-online-dot' }), el('span', null, `${TXT.title} · ${site}`))),
     statusEl);
 
+  // ----- messages + composer -----
   const msgs = el('div', { class: 'ag-msgs', role: 'log', 'aria-live': 'polite', 'aria-relevant': 'additions' });
-  const chips = el('div', { class: 'ag-chips' }, txt.chips.map((c) => el('button', { class: 'ag-chip', type: 'button', onclick: () => sendText(c) }, c)));
-  const input = el('input', { type: 'text', class: 'ag-input', maxlength: '500', placeholder: txt.placeholder, 'aria-label': txt.placeholder, autocomplete: 'off', enterkeyhint: 'send' });
-  const sendBtn = el('button', { class: 'ag-send', type: 'submit', 'aria-label': txt.send, title: txt.send, disabled: true }, iconSend());
+  const chips = el('div', { class: 'ag-chips' }, TXT.chips.map((c) => el('button', { class: 'ag-chip', type: 'button', onclick: () => sendText(c) }, c)));
+  const input = el('input', { type: 'text', class: 'ag-input', maxlength: '500', placeholder: TXT.placeholder, 'aria-label': TXT.placeholder, autocomplete: 'off', enterkeyhint: 'send' });
+  const sendBtn = el('button', { class: 'ag-send', type: 'submit', 'aria-label': TXT.send, title: TXT.send, disabled: true }, iconSend());
   let micBtn = null;
-  let recognition = null;
-  let listening = false;
 
   function stopListening() {
     if (recognition && listening) { try { recognition.stop(); } catch { /* ignore */ } }
     listening = false;
-    if (micBtn) { micBtn.classList.remove('ag-on'); micBtn.setAttribute('aria-pressed', 'false'); micBtn.setAttribute('aria-label', txt.mic); micBtn.title = txt.mic; }
+    paintMic();
   }
-
+  function paintMic() {
+    if (!micBtn) return;
+    micBtn.classList.toggle('ag-on', listening);
+    micBtn.setAttribute('aria-pressed', String(listening));
+    micBtn.setAttribute('aria-label', listening ? TXT.stopMic : TXT.mic);
+    micBtn.title = listening ? TXT.stopMic : TXT.mic;
+  }
   function makeMic() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return null;
     recognition = new SR();
-    recognition.lang = uiLang === 'es' ? 'es-ES' : 'en-US';
+    recognition.lang = 'en-US';
     recognition.interimResults = true;
     recognition.continuous = false;
     recognition.maxAlternatives = 1;
@@ -337,85 +342,67 @@ export function mountAssistant(cfg) {
     };
     recognition.onerror = () => {
       listening = false;
-      if (micBtn) { micBtn.classList.remove('ag-on'); micBtn.setAttribute('aria-pressed', 'false'); micBtn.setAttribute('aria-label', txt.mic); micBtn.title = txt.mic; }
-      setMoodBoth('calm');
-      if (statusMode === 'listening') setStatus('online');
+      paintMic();
+      if (statusMode === 'listening') { setStatus('online'); setMoodBoth('calm'); }
     };
     recognition.onend = () => {
       listening = false;
-      if (micBtn) { micBtn.classList.remove('ag-on'); micBtn.setAttribute('aria-pressed', 'false'); micBtn.setAttribute('aria-label', txt.mic); micBtn.title = txt.mic; }
+      paintMic();
       if (statusMode === 'listening') { setStatus('online'); setMoodBoth('calm'); }
     };
     micBtn = el('button', {
-      class: 'ag-mic ag-icon-btn', type: 'button', 'aria-label': txt.mic, title: txt.mic, 'aria-pressed': 'false',
+      class: 'ag-mic ag-icon-btn', type: 'button', 'aria-label': TXT.mic, title: TXT.mic, 'aria-pressed': 'false',
       onclick: () => {
         if (busy) return;
         if (listening) { stopListening(); return; }
         try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
         stopFlap();
         listening = true;
-        micBtn.classList.add('ag-on'); micBtn.setAttribute('aria-pressed', 'true'); micBtn.setAttribute('aria-label', txt.stopMic); micBtn.title = txt.stopMic;
-        setMoodBoth('think'); setStatus('listening');
-        try { recognition.start(); } catch { stopListening(); if (statusMode === 'listening') setStatus('online'); setMoodBoth('calm'); }
+        paintMic();
+        setMoodBoth('think');
+        setStatus('listening');
+        try { recognition.start(); } catch {
+          listening = false;
+          paintMic();
+          if (statusMode === 'listening') { setStatus('online'); setMoodBoth('calm'); }
+        }
       },
     }, iconMic());
     return micBtn;
   }
 
   const mic = makeMic();
-  const form = el('form', { class: 'ag-form', onsubmit: (e) => { e.preventDefault(); sendText(input.value); } },
-    ...(mic ? [mic] : []), input, sendBtn);
+  const form = el('form', { class: 'ag-form', onsubmit: (e) => { e.preventDefault(); sendText(input.value); } }, ...(mic ? [mic] : []), input, sendBtn);
   input.addEventListener('input', () => { sendBtn.disabled = busy || !input.value.trim(); });
 
-  const panel = el('section', { class: 'ag-panel', role: 'dialog', 'aria-label': `${name} — ${txt.title}`, hidden: true },
-    head, msgs, chips, form, el('p', { class: 'ag-note' }, txt.note));
-  const rootEl = el('div', { class: 'ag-root' }, panel, el('div', { class: 'ag-launcher-wrap' }, launcher, badge), pill);
-  document.body.append(rootEl);
+  const panel = el('section', {
+    class: embedded ? 'ag-panel ag-embed' : 'ag-panel',
+    role: 'dialog', 'aria-label': `${name} — ${TXT.title}`,
+    hidden: embedded ? null : true,
+  }, head, msgs, chips, form, el('p', { class: 'ag-note' }, TXT.note));
 
-  // ----- state -----
-  let open = false;
-  let busy = false;
-  let greeted = false;
-  let statusMode = 'online';
-  let flapTimer = null;
-  let flapUntil = 0;
-  const history = [];
-
-  // ----- voice toggle -----
-  function paintVoiceBtn() {
-    voiceBtn.replaceChildren(iconSpeaker(voiceOn.value));
-    voiceBtn.setAttribute('aria-pressed', String(voiceOn.value));
-    voiceBtn.setAttribute('aria-label', voiceOn.value ? txt.soundOn : txt.soundOff);
-    voiceBtn.title = voiceOn.value ? txt.soundOn : txt.soundOff;
-  }
+  // ----- voice toggle (shared preference, English voice only) -----
   function toggleVoice() {
-    voiceOn.value = !voiceOn.value;
-    try { localStorage.setItem('tdex_agent_voice', voiceOn.value ? '1' : '0'); } catch { /* private mode */ }
+    voiceOn = !voiceOn;
+    writeVoicePref(voiceOn);
     paintVoiceBtn();
-    if (!voiceOn.value) {
+    if (!voiceOn) {
       try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
       stopFlap();
       if (statusMode === 'speaking') setStatus('online');
     }
   }
-  paintVoiceBtn();
 
   // ----- status, blinks, mouth -----
   function setStatus(mode) {
     statusMode = mode;
-    const label = mode === 'thinking' ? txt.thinking : mode === 'speaking' ? txt.speaking : mode === 'listening' ? txt.listening : '';
+    const label = mode === 'thinking' ? TXT.thinking : mode === 'speaking' ? TXT.speaking : mode === 'listening' ? TXT.listening : '';
     statusEl.hidden = !label;
     statusEl.textContent = label;
     statusEl.classList.toggle('ag-live', Boolean(label));
   }
 
-  let nextBlink = Date.now() + 2000;
-  setInterval(() => {
-    if (Date.now() < nextBlink) return;
-    nextBlink = Date.now() + 2400 + Math.random() * 3600;
-    for (const a of avatars) a.setBlink(true);
-    setTimeout(() => { for (const a of avatars) a.setBlink(false); }, 120);
-  }, 220);
+  function setMoodBoth(m) { for (const a of avatars) a.setMood(m); }
 
   function startFlap(ms) {
     flapUntil = Math.max(flapUntil, Date.now() + ms);
@@ -435,17 +422,16 @@ export function mountAssistant(cfg) {
   function speak(text) {
     const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
     const clean = cleanForSpeech(text);
-    if (!voiceOn.value || !synth || !clean) return;
+    if (!voiceOn || !synth || !clean) return;
     try { synth.cancel(); } catch { /* ignore */ }
-    const lang = detectLang(text) === 'en' ? 'en-US' : 'es-ES';
     const u = new SpeechSynthesisUtterance(clean.slice(0, 700));
-    u.lang = lang;
-    const v = pickVoice(lang);
+    u.lang = 'en-US';
+    const v = pickVoice();
     if (v) u.voice = v;
     u.rate = 1.05;
     u.pitch = 1.15;
     const estimate = Math.min(18000, Math.max(1200, clean.length * 62));
-    u.onstart = () => { if (voiceOn.value) startFlap(estimate); };
+    u.onstart = () => { if (voiceOn) startFlap(estimate); };
     u.onend = () => { stopFlap(); if (statusMode === 'speaking') setStatus('online'); };
     u.onerror = () => { stopFlap(); if (statusMode === 'speaking') setStatus('online'); };
     setStatus('speaking');
@@ -463,7 +449,7 @@ export function mountAssistant(cfg) {
     return b;
   }
   function showTyping() {
-    const dots = el('div', { class: 'ag-msg ag-msg-bot ag-typing', 'aria-label': txt.thinking }, el('i'), el('i'), el('i'));
+    const dots = el('div', { class: 'ag-msg ag-msg-bot ag-typing', 'aria-label': TXT.thinking }, el('i'), el('i'), el('i'));
     msgs.append(dots);
     scrollDown();
     return dots;
@@ -471,15 +457,13 @@ export function mountAssistant(cfg) {
   function greet() {
     if (greeted) return;
     greeted = true;
-    addBubble('bot', uiLang === 'es'
-      ? `¡Hola! 💙 Soy ${name}, tu asistente IA en ${site}. ¿Te ayudo a listar tu moneda, a lanzar una en pump.fun o charlamos un rato?`
-      : `Hi! 💙 I'm ${name}, your AI assistant on ${site}. Want help listing a coin, launching one on pump.fun, or just a chat?`);
+    addBubble('bot', `Hi! 💙 I'm ${name}, your AI assistant on ${site}. Want help listing a coin, launching one on pump.fun, or just a chat?`);
   }
 
   async function sendText(raw) {
     const text = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 500);
     if (!text || busy) return;
-    if (!open) toggle(true);
+    if (!embedded) setOpen(true);
     if (listening) stopListening();
     input.value = '';
     sendBtn.disabled = true;
@@ -497,7 +481,7 @@ export function mountAssistant(cfg) {
         res = await fetch('/api/agent/chat', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ messages: history.slice(-11), page: location.pathname, lang: uiLang }),
+          body: JSON.stringify({ messages: history.slice(-11), page: location.pathname }),
         });
       } catch { throw Object.assign(new Error('offline'), { status: 0 }); }
       const data = await res.json().catch(() => ({}));
@@ -517,7 +501,7 @@ export function mountAssistant(cfg) {
       if (last && last.role === 'user') history.pop(); // let the user retry cleanly
       setMoodBoth('sad');
       if (statusMode === 'thinking') setStatus('online');
-      addBubble('bot', e.status === 429 ? txt.err429 : e.status === 503 ? txt.err503 : txt.err, 'ag-msg-err');
+      addBubble('bot', e.status === 429 ? TXT.err429 : e.status === 503 ? TXT.err503 : TXT.err, 'ag-msg-err');
     } finally {
       busy = false;
       sendBtn.disabled = !input.value.trim();
@@ -525,34 +509,105 @@ export function mountAssistant(cfg) {
     }
   }
 
-  // ----- open / close -----
+  // ----- open / close / focus / destroy -----
+  function focusInput() {
+    try { input.focus({ preventScroll: true }); } catch { input.focus(); }
+  }
+  function setOpen(next) {
+    if (embedded) return;
+    panel.hidden = !next;
+    if (next) {
+      voiceOn = readVoicePref();
+      paintVoiceBtn();
+      greet();
+      scrollDown();
+      setTimeout(() => { if (!panel.hidden) focusInput(); }, 70);
+    } else {
+      stopListening();
+      try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
+      stopFlap();
+      if (statusMode === 'speaking' || statusMode === 'thinking' || statusMode === 'listening') setStatus('online');
+      setMoodBoth('calm');
+      chips.hidden = history.length > 0;
+    }
+  }
+  function addAvatar(extra) {
+    avatars.push(extra);
+    extra.setMood(statusMode === 'thinking' || statusMode === 'listening' ? 'think' : 'calm');
+  }
+  function destroy() {
+    clearInterval(blinkTimer);
+    stopFlap();
+    stopListening();
+    try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
+  }
+
+  let nextBlink = Date.now() + 2000;
+  const blinkTimer = setInterval(() => {
+    if (Date.now() < nextBlink) return;
+    nextBlink = Date.now() + 2400 + Math.random() * 3600;
+    for (const a of avatars) a.setBlink(true);
+    setTimeout(() => { for (const a of avatars) a.setBlink(false); }, 120);
+  }, 220);
+
+  return { el: panel, setOpen, addAvatar, focusInput, greet, destroy };
+}
+
+// ---------- floating launcher + panel (mounted on every public page) ----------
+export function mountAssistant(cfg) {
+  const settings = cfg && cfg.agent ? cfg.agent : {};
+  if (settings.enabled === false) return;
+  if (document.querySelector('.ag-root')) return;
+  const name = String(settings.name || 'Nova').slice(0, 24);
+  const site = String((cfg && cfg.site) || 'TDEX');
+  const miniAvatar = createAvatar('agm');
+
+  let open = false;
+  const launcher = el('button', {
+    class: 'ag-launcher', type: 'button', 'aria-label': TXT.open, 'aria-expanded': 'false',
+  }, el('span', { class: 'ag-launcher-avatar', 'aria-hidden': 'true' }, miniAvatar.root));
+  const badge = el('span', { class: 'ag-launch-badge', 'aria-hidden': 'true' }, 'AI');
+  const pill = el('span', { class: 'ag-launch-pill', 'aria-hidden': 'true', onclick: () => toggle() }, `Chat with ${name}`);
+
   function toggle(force) {
     const next = force === undefined ? !open : Boolean(force);
     if (next === open) return;
     open = next;
-    panel.hidden = !open;
     rootEl.classList.toggle('ag-open', open);
     launcher.setAttribute('aria-expanded', String(open));
-    if (open) {
-      greet();
-      scrollDown();
-      setTimeout(() => { if (open) { try { input.focus({ preventScroll: true }); } catch { input.focus(); } } }, 70);
-    } else {
-      try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
-      stopFlap();
-      if (statusMode === 'speaking' || statusMode === 'thinking') setStatus('online');
-      setMoodBoth('calm');
-    }
+    chat.setOpen(open);
   }
+  launcher.addEventListener('click', () => toggle());
+
+  const chat = createChat({ name, site, embedded: false, prefix: 'agw', onRequestClose: () => toggle(false) });
+  chat.addAvatar(miniAvatar);
+
+  const rootEl = el('div', { class: 'ag-root' }, chat.el, el('div', { class: 'ag-launcher-wrap' }, launcher, badge), pill);
+  document.body.append(rootEl);
 
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && open) toggle(false); });
 
   function syncRoute() {
-    const hidden = /^\/admin(\/|$)/.test(location.pathname);
+    const hidden = /^\/(admin|chat)(\/|$)/.test(location.pathname);
     rootEl.classList.toggle('ag-hidden', hidden);
     if (hidden && open) toggle(false);
   }
   addEventListener('popstate', syncRoute);
   addEventListener('tdex:route', syncRoute);
   syncRoute();
+}
+
+// ---------- embedded full chat for the dedicated /chat page ----------
+export function mountEmbeddedChat(host, cfg) {
+  const settings = cfg && cfg.agent ? cfg.agent : {};
+  if (settings.enabled === false) {
+    host.replaceChildren(el('p', { class: 'note' }, 'The AI assistant is turned off right now.'));
+    return { destroy() {} };
+  }
+  const name = String(settings.name || 'Nova').slice(0, 24);
+  const site = String((cfg && cfg.site) || 'TDEX');
+  const chat = createChat({ name, site, embedded: true, prefix: 'agp' });
+  host.replaceChildren(chat.el);
+  chat.greet();
+  return { destroy: () => chat.destroy(), focusInput: () => chat.focusInput() };
 }

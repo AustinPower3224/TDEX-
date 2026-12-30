@@ -342,6 +342,7 @@ app.get('/', sendPage);
 app.get('/index.html', (req, reply) => reply.redirect('/', 301));
 app.get('/portfolio', sendPage);
 app.get('/explore', sendPage);
+app.get('/chat', sendPage);
 app.get('/list', sendPage);
 app.get('/launch', sendPage);
 app.get('/stats', sendPage);

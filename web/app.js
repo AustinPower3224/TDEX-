@@ -1,5 +1,5 @@
 import * as wallet from '/wallet.js';
-import { mountAssistant } from '/assistant.js';
+import { mountAssistant, mountEmbeddedChat } from '/assistant.js';
 
 const app = document.getElementById('app');
 const headerEl = document.getElementById('header');
@@ -246,6 +246,7 @@ const ICON = {
 const NAV = [
   ['/', 'Home'],
   ['/explore', 'Explore'],
+  ['/chat', 'AI Chat'],
   ['/launch', 'Launch'],
   ['/portfolio', 'Portfolio'],
   ['/list', 'List'],
@@ -2172,6 +2173,24 @@ function howPage() {
     h('p', { class: 'note' }, 'Only USDC on the network shown is accepted, and the amount must include the extra decimals so it can be matched to your order.')));
 }
 
+// ---------- AI chat page ----------
+function chatPage() {
+  const name = (cfg.agent && cfg.agent.name) || 'Nova';
+  const enabled = !cfg.agent || cfg.agent.enabled !== false;
+  document.title = `${enabled ? `Chat with ${name}` : 'AI assistant'} — ${cfg.site}`;
+  const host = h('div', { class: 'ag-page-chat' });
+  app.replaceChildren(h('div', { class: 'ag-page' },
+    h('div', { class: 'page-head' },
+      h('span', { class: 'eyebrow' }, 'AI assistant'),
+      h('h1', null, enabled ? `Chat with ${name}` : 'AI assistant'),
+      h('p', { class: 'lead' }, enabled
+        ? `${name} is ${cfg.site}'s AI guide and chat buddy. Ask how to list a coin, how to launch one on pump.fun, how boosts work — or just stop by for a chat. Free, no sign-up, in English.`
+        : 'The AI assistant is taking a break right now. Please check back soon.')),
+    host));
+  const view = mountEmbeddedChat(host, cfg);
+  cleanup = () => { try { if (view && view.destroy) view.destroy(); } catch { /* ignore */ } };
+}
+
 // ---------- public docs: About, Terms, Privacy, Contact ----------
 const DOC_UPDATED = 'December 30, 2026';
 const docPara = (...kids) => h('p', null, ...kids);
@@ -2203,6 +2222,7 @@ function aboutPage() {
         ['Boost a listed coin to the top of the Promoted strip for a fixed number of days.'],
         ['Launch a memecoin on pump.fun directly from the browser — one coin or a batch — and pay Solana network costs from your own wallet. The optional AI helper turns a public X/Twitter tweet into a name, ticker and description.'],
         ['Look up any Solana wallet read-only, track a watchlist and browse fresh pairs on every supported chain.'],
+        [`Chat with ${(cfg.agent && cfg.agent.name) || 'Nova'}, the on-site AI assistant, on the `, h('a', { href: '/chat', onclick: (e) => { e.preventDefault(); go('/chat'); } }, 'AI chat page'), ' — a friendly guide for TDEX and a casual companion (she is an AI, replies in English and gives no financial advice).'],
       ])],
       ['What TDEX does not do', docBullets([
         'TDEX is not an exchange, broker, investment adviser, bank or custodian. We never hold your funds, your tokens or your private keys.',
@@ -2480,6 +2500,7 @@ async function route() {
   const [a, b, c] = parts;
   if (!a) return homePage();
   if (a === 'explore') return explorePage();
+  if (a === 'chat') return chatPage();
   if (a === 'portfolio') return portfolioPage();
   if (a === 'stats') return statsPage();
   if (a === 'login') return loginPage();
