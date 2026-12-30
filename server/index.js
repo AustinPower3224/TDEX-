@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+﻿import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyCookie from '@fastify/cookie';
 import fastifyRateLimit from '@fastify/rate-limit';
@@ -344,6 +344,37 @@ app.get('/about', sendPage);
 app.get('/terms', sendPage);
 app.get('/privacy', sendPage);
 app.get('/contact', sendPage);
+
+app.get('/api/_diag/upstreams', async () => {
+  const probes = [
+    ['gecko-trending', 'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?duration=24h&page=1'],
+    ['gecko-new', 'https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1'],
+    ['gecko-pools', 'https://api.geckoterminal.com/api/v2/networks/solana/pools?sort=h24_volume_usd_desc&page=1'],
+    ['gecko-search', 'https://api.geckoterminal.com/api/v2/search/pools?query=bonk&page=1'],
+    ['gecko-pool', 'https://api.geckoterminal.com/api/v2/networks/solana/pools/F5unn2bLmvsvYVCtgT9Qbnw2fDam1rZ1cTYHawkLN95P'],
+    ['gecko-trades', 'https://api.geckoterminal.com/api/v2/networks/solana/pools/F5unn2bLmvsvYVCtgT9Qbnw2fDam1rZ1cTYHawkLN95P/trades'],
+    ['dex-boosts-latest', 'https://api.dexscreener.com/token-boosts/latest/v1'],
+    ['dex-profiles-latest', 'https://api.dexscreener.com/token-profiles/latest/v1'],
+    ['dex-boosts-top', 'https://api.dexscreener.com/token-boosts/top/v1'],
+    ['dex-search', 'https://api.dexscreener.com/latest/dex/search?q=bonk'],
+    ['dex-tokens-latest', 'https://api.dexscreener.com/latest/dex/tokens/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'],
+    ['dex-tokens-v1', 'https://api.dexscreener.com/tokens/v1/solana/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'],
+    ['dex-pairs', 'https://api.dexscreener.com/latest/dex/pairs/solana/F5unn2bLmvsvYVCtgT9Qbnw2fDam1rZ1cTYHawkLN95P'],
+    ['jup-search', 'https://lite-api.jup.ag/tokens/v2/search?query=bonk'],
+    ['jup-price', 'https://lite-api.jup.ag/price/v3?ids=DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'],
+  ];
+  const out = await Promise.all(probes.map(async ([name, url]) => {
+    const t = Date.now();
+    try {
+      const r = await fetch(url, { headers: { accept: 'application/json', 'user-agent': 'tdex/0.1' }, signal: AbortSignal.timeout(9000) });
+      const body = await r.text();
+      return { name, status: r.status, ms: Date.now() - t, len: body.length, snippet: body.replace(/\s+/g, ' ').slice(0, 180), ra: r.headers.get('retry-after'), rl: r.headers.get('x-ratelimit-remaining') || r.headers.get('ratelimit-remaining'), cf: r.headers.get('cf-ray') || '', server: r.headers.get('server') || '' };
+    } catch (e) {
+      return { name, err: String(e.message).slice(0, 160), ms: Date.now() - t };
+    }
+  }));
+  return out;
+});
 
 app.setNotFoundHandler((req, reply) => {
   const pathname = req.url.split('?')[0];
