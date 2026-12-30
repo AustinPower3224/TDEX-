@@ -47,7 +47,36 @@ export const config = {
   aiApiUrl: env('AI_API_URL', '').trim(),
   aiApiKey: env('AI_API_KEY', '').trim(),
   aiModel: env('AI_MODEL', '').trim(),
+  // Public footer / About / Contact details. GitHub is always shown; social profiles appear only when set.
+  githubUrl: env('GITHUB_URL', 'https://github.com/AustinPower3224/TDEX-').trim(),
+  contactEmail: env('CONTACT_EMAIL', '').trim(),
+  socialX: env('SOCIAL_X', '').trim(),
+  socialTelegram: env('SOCIAL_TELEGRAM', '').trim(),
+  socialDiscord: env('SOCIAL_DISCORD', '').trim(),
 };
+
+// Accept either a full https URL or a bare handle (@name) for X and Telegram.
+function socialUrl(raw, kind) {
+  const v = String(raw || '').trim();
+  if (!v) return '';
+  if (/^https?:\/\//i.test(v)) return v;
+  const handle = v.replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
+  if (!handle) return '';
+  if (kind === 'x') return `https://x.com/${handle}`;
+  if (kind === 'telegram') return `https://t.me/${handle}`;
+  return '';
+}
+const safeLink = (raw) => (/^https?:\/\//i.test(String(raw || '').trim()) ? String(raw).trim() : '');
+const contactEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.contactEmail) ? config.contactEmail : '';
+
+// Public links shown in the header/footer and on /contact. Only real, configured profiles are listed.
+export const publicSocials = [
+  { id: 'x', label: 'X (Twitter)', url: socialUrl(config.socialX, 'x') },
+  { id: 'telegram', label: 'Telegram', url: socialUrl(config.socialTelegram, 'telegram') },
+  { id: 'discord', label: 'Discord', url: safeLink(config.socialDiscord) },
+  { id: 'github', label: 'GitHub', url: safeLink(config.githubUrl) },
+].filter((s) => s.url);
+export const publicContact = { email: contactEmail };
 
 export const USDC = {
   base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',

@@ -4,7 +4,7 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyRateLimit from '@fastify/rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { config, chains } from './config.js';
+import { config, chains, publicSocials, publicContact } from './config.js';
 import { registerAuth, attachUser } from './auth.js';
 import { registerOrders, registerAdmin, registerPublicApi } from './orders.js';
 import { registerCommunity } from './community.js';
@@ -76,6 +76,9 @@ app.get('/api/config', async () => ({
   autoApprove: config.autoApprove,
   boostDays: config.boostDays,
   solanaTxVersion: config.solanaTxVersion,
+  github: publicSocials.find((s) => s.id === 'github')?.url || 'https://github.com/AustinPower3224/TDEX-',
+  contactEmail: publicContact.email,
+  socials: publicSocials,
   launch: {
     enabled: config.launchEnabled,
     feeEur: config.launchFeeEur,
@@ -337,6 +340,10 @@ app.get('/list', sendPage);
 app.get('/launch', sendPage);
 app.get('/stats', sendPage);
 app.get('/how', sendPage);
+app.get('/about', sendPage);
+app.get('/terms', sendPage);
+app.get('/privacy', sendPage);
+app.get('/contact', sendPage);
 
 app.setNotFoundHandler((req, reply) => {
   const pathname = req.url.split('?')[0];

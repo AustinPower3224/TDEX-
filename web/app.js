@@ -239,6 +239,7 @@ const ICON = {
   star: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.6 5.6 6.1.8-4.5 4.2 1.2 6L12 16.7 6.6 19.6l1.2-6L3.3 9.4l6.1-.8z"/></svg>',
   up: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>',
   down: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 6 6 4-4 8 8"/><path d="M14 17h7v-7"/></svg>',
+  github: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.4-5.25 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>',
 };
 
 const NAV = [
@@ -248,8 +249,29 @@ const NAV = [
   ['/portfolio', 'Portfolio'],
   ['/list', 'List'],
   ['/stats', 'Stats'],
-  ['/how', 'About'],
+  ['/about', 'About'],
 ];
+
+function githubLink() {
+  const url = cfg?.github || 'https://github.com/AustinPower3224/TDEX-';
+  return h('a', { class: 'btn quiet gh-btn', href: url, target: '_blank', rel: 'noopener noreferrer', title: 'TDEX on GitHub (opens in a new tab)', 'aria-label': 'TDEX on GitHub' },
+    svgEl(ICON.github), h('span', { class: 'hide-sm' }, 'GitHub'));
+}
+
+function drawFooter() {
+  const gh = cfg?.github || 'https://github.com/AustinPower3224/TDEX-';
+  for (const id of ['foot-github', 'foot-github-2']) {
+    const a = document.getElementById(id);
+    if (a) a.href = gh;
+  }
+  const year = document.getElementById('foot-year');
+  if (year) year.textContent = String(new Date().getFullYear());
+  const socialEl = document.getElementById('foot-social');
+  if (socialEl) {
+    const socials = (cfg?.socials || []).filter((s) => s && s.id !== 'github' && s.url);
+    socialEl.replaceChildren(...socials.map((s) => h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, s.label)));
+  }
+}
 
 function drawHeader() {
   const path = location.pathname;
@@ -263,10 +285,13 @@ function drawHeader() {
     }, label))),
     me
       ? h('div', { class: 'wallet-area' },
+          githubLink(),
           h('a', { class: 'btn wallet-btn', href: '/account', onclick: (e) => { e.preventDefault(); go('/account'); }, title: me.address },
             svgEl(ICON.wallet), h('span', { class: 'hide-sm' }, short(me.address))),
           h('button', { class: 'btn quiet logout-btn', onclick: async () => { await api('/logout', {}); me = null; drawHeader(); route(); } }, 'Log out'))
-      : h('a', { class: 'btn wallet-btn', href: '/login', onclick: (e) => { e.preventDefault(); go('/login'); } }, svgEl(ICON.wallet), 'Connect Wallet'),
+      : h('div', { class: 'wallet-area' },
+          githubLink(),
+          h('a', { class: 'btn wallet-btn', href: '/login', onclick: (e) => { e.preventDefault(); go('/login'); } }, svgEl(ICON.wallet), 'Connect Wallet')),
   );
 }
 
@@ -2146,6 +2171,179 @@ function howPage() {
     h('p', { class: 'note' }, 'Only USDC on the network shown is accepted, and the amount must include the extra decimals so it can be matched to your order.')));
 }
 
+// ---------- public docs: About, Terms, Privacy, Contact ----------
+const DOC_UPDATED = 'December 30, 2026';
+const docPara = (...kids) => h('p', null, ...kids);
+const docBullets = (items) => h('ul', null, items.map((it) => h('li', null, it)));
+const docSection = (title, ...body) => h('section', { class: 'card doc-card' }, title ? h('h2', null, title) : null, ...body);
+function docPage({ title, heading, eyebrow, lead, updated, blocks, extra }) {
+  document.title = `${title} — ${cfg.site}`;
+  app.replaceChildren(h('article', { class: 'doc' },
+    h('div', { class: 'page-head' },
+      h('span', { class: 'eyebrow' }, eyebrow),
+      h('h1', null, heading || title),
+      h('p', { class: 'lead' }, lead)),
+    updated ? h('p', { class: 'doc-updated soft small' }, `Last updated: ${updated}`) : null,
+    ...blocks.map((b) => docSection(...b)),
+    extra || null,
+  ));
+}
+function aboutPage() {
+  const gh = cfg.github || 'https://github.com/AustinPower3224/TDEX-';
+  docPage({
+    title: 'About',
+    heading: `About ${cfg.site}`,
+    eyebrow: 'Company',
+    lead: `${cfg.site} is an open-source token directory and memecoin launcher: live prices, charts, safety checks and paid listings for coins on every major chain, plus one-click pump.fun launches from your own Phantom wallet.`,
+    blocks: [
+      ['What you can do here', docBullets([
+        ['Search any token and see live price, liquidity, volume, chart, recent trades, holders, safety signals and a paid listing if the team added one.'],
+        ['List a coin for a one-time fee in USDC and add its story, links, logo and banner. Approved listings stay permanently.'],
+        ['Boost a listed coin to the top of the Promoted strip for a fixed number of days.'],
+        ['Launch a memecoin on pump.fun directly from the browser — one coin or a batch — and pay Solana network costs from your own wallet. The optional AI helper turns a public X/Twitter tweet into a name, ticker and description.'],
+        ['Look up any Solana wallet read-only, track a watchlist and browse fresh pairs on every supported chain.'],
+      ])],
+      ['What TDEX does not do', docBullets([
+        'TDEX is not an exchange, broker, investment adviser, bank or custodian. We never hold your funds, your tokens or your private keys.',
+        'A paid listing or boost is advertising, not an endorsement, recommendation or proof that a coin is safe. Anyone can pay to list a coin.',
+        'Nothing on the site is financial, legal or tax advice. Most new coins lose most or all of their value — do your own research and never spend more than you can afford to lose.',
+      ])],
+      ['How TDEX is funded', docPara(`Paid listings cost $${cfg.infoPrice} in USDC (on Solana or Base), boosts start at $${Math.min(...cfg.boosts)} and the pump.fun launcher charges a ${cfg.launch.feeEur.toFixed(2)} EUR service fee per coin, converted to SOL at the live rate. Listings and boosts include a ${cfg.cut}% platform fee; the rest goes to promoting the coin. Network fees and account rent are always paid by the creator directly to the blockchain, never to TDEX.`)],
+      ['Open source and security', docPara('The full source code is public on ', h('a', { href: gh, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub'), ' under the MIT license. Anyone can audit what the server builds, how payments are verified and how the launcher works. Wallet logins use a signed message and a session cookie — we never ask for a seed phrase or private key, and the launcher only prepares transactions for you to sign in Phantom.'),
+        docPara('Found a bug or a security issue? Open an issue or contact us through the ', h('a', { href: '/contact', onclick: (e) => { e.preventDefault(); go('/contact'); } }, 'contact page'), '.')],
+    ],
+    extra: h('div', { class: 'row doc-cta' },
+      h('a', { class: 'btn', href: '/launch', onclick: (e) => { e.preventDefault(); go('/launch'); } }, 'Launch a coin'),
+      h('a', { class: 'btn quiet', href: '/list', onclick: (e) => { e.preventDefault(); go('/list'); } }, `List a coin — $${cfg.infoPrice}`),
+      h('a', { class: 'btn quiet', href: '/how', onclick: (e) => { e.preventDefault(); go('/how'); } }, 'How listings work'),
+      h('a', { class: 'btn quiet', href: gh, target: '_blank', rel: 'noopener noreferrer' }, 'View on GitHub')),
+  });
+}
+
+function termsPage() {
+  const gh = cfg.github || 'https://github.com/AustinPower3224/TDEX-';
+  docPage({
+    title: 'Terms of Service',
+    eyebrow: 'Legal',
+    lead: `These terms govern your use of ${cfg.site}, including paid listings, boosts, the pump.fun launcher and the AI helper. By using the site you agree to them. If you do not agree, do not use ${cfg.site}.`,
+    updated: DOC_UPDATED,
+    blocks: [
+      ['1. Eligibility', docPara('You must be at least 18 years old and have the legal capacity to enter into these terms. You may not use TDEX if you are located in, or acting on behalf of, a person subject to international sanctions, or if doing so would break any law that applies to you. You are responsible for making sure your listings, launches and promotions are lawful wherever they are seen.')],
+      ['2. What TDEX is', docPara('TDEX is a non-custodial directory and interface. It displays public market data (from GeckoTerminal, DexScreener and others) and lets you pay for advertising, prepare token launch transactions and read token safety signals. TDEX is not a party to any trade between you and anyone else, does not operate a trading venue, does not provide investment, legal or tax advice, and does not hold, transfer or control your crypto assets except as described for fee verification.')],
+      ['3. Listings and boosts', docBullets([
+        'Listing fees and boost fees are paid in USDC to the treasury address shown at checkout. You must send the exact amount shown so the payment can be matched on-chain.',
+        'Paid listings are permanent, but a listing can be edited, hidden or removed if it is unlawful, abusive, fraudulent, infringes rights or harms the service. Boosts run for the period stated on the order page and may be ended early if they breach these terms.',
+        'Fees are non-refundable except where the law requires it or where TDEX chooses to refund an order at its discretion. If a refund is agreed, it is processed manually to the sending wallet or another wallet you specify.',
+        'We may review submissions and decline or remove content. We do not guarantee approval times, traffic, rankings, conversions or results from any listing or boost.',
+        'You must have the right to use every logo, banner, text, link and trademark you submit, and the information must not mislead people about the coin, its team or its affiliations.',
+      ])],
+      ['4. Memecoin launcher (pump.fun)', docBullets([
+        'The launcher prepares a transaction for the pump.fun program on Solana and a separate SOL transfer for the TDEX service fee. Your wallet pays the fee, account rent and network fees directly. TDEX never takes custody of your SOL, your dev buy or your tokens.',
+        'The service fee is earned once the fee transfer is confirmed on-chain and is non-refundable, whatever happens to the coin afterwards. A launch may still fail because of congestion, slippage, wallet rejection, pump.fun program changes or other causes outside our control.',
+        'The token is created on pump.fun and is governed by pump.fun\'s own terms and the Solana protocol. Once a transaction is submitted to the blockchain it cannot be reversed by TDEX. You alone choose the name, ticker, image, description, socials and optional dev buy.',
+        'You are solely responsible for complying with every law that applies to creating, offering, promoting or selling your token, including financial-promotion, securities, consumer-protection and tax rules. Do not launch a coin that impersonates another project, brand or person, or that promises returns or partnerships that do not exist.',
+      ])],
+      ['5. AI helper', docPara('The "Create with AI" feature produces suggestions automatically from public tweet text you paste and an optional angle. AI output can be inaccurate, incomplete or similar to output produced for others. It is a draft, not advice and not a guarantee of originality or availability. Review and edit everything before launching. Only paste public tweet content: the text and optional angle are sent to the third-party AI endpoints listed in our Privacy Policy, and you must not submit confidential information, personal data or anything you do not have the right to share.')],
+      ['6. Acceptable use', docPara('You agree not to use TDEX to: break any law or regulation; commit fraud, phishing, theft or market manipulation; impersonate any person or project; infringe intellectual property or privacy rights; publish hateful, harassing, violent or sexually exploitative content; distribute malware or deceptive links; evade sanctions or launder money; or interfere with the site, its security, its rate limits or other users (including scraping at scale, denial-of-service attacks or automated abuse). We may suspend or block access when we reasonably believe these rules are being broken.')],
+      ['7. Your content and licence', docPara('You keep ownership of the content you submit. By submitting it you grant TDEX a worldwide, non-exclusive, royalty-free licence to host, display, resize, reproduce and promote that content as needed to run the service (for example on the site, in previews, in the public metadata endpoint used by pump.fun, and in social previews). The TDEX name, design and source code are protected by their own rights; the code is available under the MIT licence on ', h('a', { href: gh, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub'), '.')],
+      ['8. Takedown requests', docPara('If you believe content on TDEX infringes your rights or is unlawful, contact us through the ', h('a', { href: '/contact', onclick: (e) => { e.preventDefault(); go('/contact'); } }, 'contact page'), ' with the link, the material concerned and evidence of your rights. We review complete requests and may remove or disable access to the content while we investigate. We may also forward requests to the relevant authorities where required.')],
+      ['9. Third-party services', docPara('TDEX relies on third-party providers (for example pump.fun, Solana RPC nodes, GeckoTerminal, DexScreener, RugCheck, GoPlus, Render, Turso, GitHub and the free AI endpoints). Their services, data and terms are outside our control and may change, be unavailable or be inaccurate. Links to other sites are provided for convenience and do not mean we endorse them.')],
+      ['10. Disclaimers', docPara('TDEX is provided "as is" and "as available", without warranties of any kind, express or implied, including merchantability, fitness for a particular purpose, non-infringement and uninterrupted or error-free operation, to the fullest extent permitted by law. Crypto assets are volatile and risky; blockchain transactions are irreversible; safety scores and badges are informational signals based on third-party data and are not a guarantee that a token is safe.')],
+      ['11. Limitation of liability', docPara('To the fullest extent permitted by law, TDEX and its operator will not be liable for any indirect, incidental, special, consequential or punitive loss, or for lost profits, lost tokens, lost opportunities or loss of data, arising from your use of the site, any token, any listing or any third-party service. Where liability cannot be excluded, our total aggregate liability for all claims relating to the service is limited to the greater of (a) the fees you paid directly to TDEX in the three months before the event giving rise to the claim, or (b) EUR 50. Nothing in these terms limits liability that cannot lawfully be limited.')],
+      ['12. Indemnity', docPara('You agree to indemnify and hold harmless TDEX and its operator from claims, losses, liabilities, damages, costs and reasonable legal fees arising out of your content, your token, your breach of these terms or your violation of any law or third-party right.')],
+      ['13. Changes, suspension and termination', docPara('We may update these terms, the site or any feature at any time. Material changes will be reflected in the "Last updated" date above; continued use after a change means you accept the updated terms. We may suspend or discontinue all or part of the service, with or without notice. Sections that by their nature should survive termination (including content licences, disclaimers, liability limits and indemnities) will survive.')],
+      ['14. Governing law and disputes', docPara('These terms are governed by the laws applicable at the operator\'s principal place of business, without regard to conflict-of-law rules. Mandatory consumer protections in your country of habitual residence continue to apply. Before starting formal proceedings, please contact us so we can try to resolve the issue informally.')],
+      ['15. Contact', docPara('Questions about these terms, a listing, a payment or a launch can be sent through the ', h('a', { href: '/contact', onclick: (e) => { e.preventDefault(); go('/contact'); } }, 'contact page'), '.')],
+    ],
+    extra: h('div', { class: 'row doc-cta' }, h('a', { href: '/about' }, 'About TDEX'), h('span', { class: 'soft' }, '·'), h('a', { href: '/privacy' }, 'Privacy Policy'), h('span', { class: 'soft' }, '·'), h('a', { href: '/contact' }, 'Contact')),
+  });
+}
+
+function privacyPage() {
+  const socials = (cfg.socials || []).filter((s) => s.id !== 'github');
+  docPage({
+    title: 'Privacy Policy',
+    eyebrow: 'Legal',
+    lead: `This policy explains what ${cfg.site} collects, why, who processes it and the choices you have. We collect as little as possible and never sell your data.`,
+    updated: DOC_UPDATED,
+    blocks: [
+      ['1. Who we are', docPara(`${cfg.site} is an open-source crypto directory and memecoin launcher. For privacy questions or requests, use the `, h('a', { href: '/contact', onclick: (e) => { e.preventDefault(); go('/contact'); } }, 'contact page'), '. The site is operated by the TDEX maintainer; the source code is public on GitHub.')],
+      ['2. What we collect', docBullets([
+        ['Wallet data (optional login): your public wallet address and a signature over a one-time nonce. We never receive your private key or seed phrase.'],
+        ['Order and listing data: coin address, chain, description, links, uploaded logo/banner, chosen boosts, contact details you type into a request, and payment amounts and transaction signatures.'],
+        ['Launch data: coin name, ticker, description, image, socials, optional dev buy, wallet address, mint address, transaction signatures and launch status. Confirmed launches and their metadata are public.'],
+        ['AI helper inputs: the public tweet link or tweet text you paste, the tweet author/text we read from public sources, and any optional angle you add.'],
+        ['Technical data: IP address, browser/user-agent, requested URL, timestamps and rate-limit counters, generated automatically by our server and hosting provider to run and secure the site.'],
+        ['Local browser storage: a session cookie if you log in, plus watchlist, recent coins and admin key (if you use /admin) stored in your browser only. We do not use advertising or analytics cookies.'],
+      ])],
+      ['3. Why we use it', docPara('We use this data to provide the site and the features you ask for (listing review, payment matching, launch preparation, AI drafts, community requests), to prevent fraud, abuse and duplicate payments, to keep logs and debug errors, to enforce our Terms of Service and to comply with legal obligations. Where data protection law requires a legal basis, we rely on performing our contract with you, our legitimate interests in running and securing the service, your consent where we ask for it, and legal compliance.')],
+      ['4. Public blockchain data', docPara('Solana and Base are public blockchains. Wallet addresses, token mints, transaction amounts and signatures connected with orders, boosts or launches are permanently visible to anyone and cannot be deleted by TDEX. Paid listings, launches, token metadata and community-approved updates are also public on this site.')],
+      ['5. AI and tweet processing', docPara('When you use "Create with AI", TDEX fetches public tweet data without connecting to your X account (no login, no DMs, no followers). The tweet text, author handle and your optional angle are sent to one or more third-party OpenAI-compatible providers — currently APIsFreeLLM, flm, Free.ai, Pollinations, Vireonix and any provider the site operator configures — until one returns a usable answer. Those providers process the text under their own policies and may log requests. Do not paste private, confidential or personal information into the AI box.')],
+      ['6. Who we share data with', docBullets([
+        ['Hosting and infrastructure: Render (web hosting), Turso (database) and our domain/DNS provider, which process data on our behalf to run the site.'],
+        ['Blockchain and data providers: Solana RPC providers, Base RPC providers, GeckoTerminal, DexScreener, RugCheck and GoPlus, which receive the public addresses or requests needed to fetch prices, charts, safety data and verify payments.'],
+        ['AI providers: the free endpoints listed in section 5, which receive only the tweet text, author handle and optional angle.'],
+        ['Authorities or rights holders: when we believe disclosure is required by law, needed to enforce our terms, or necessary to respond to a valid takedown or fraud report.'],
+        ['We do not sell, rent or trade personal data, and we do not share it for cross-context behavioural advertising.'],
+      ])],
+      ['7. Cookies and local storage', docPara('The only cookie we set is a session cookie (sid) when you log in with MetaMask or Phantom, used to keep you signed in. It is HTTP-only and expires after a limited period or when you log out. Watchlist, recent coins and the admin key are kept in localStorage in your browser and are not sent to us unless a feature needs them. You can clear them at any time in your browser settings.')],
+      ['8. Retention', docPara('We keep order, listing and launch records while the listing is live or the order is open and for as long as needed to resolve disputes, prevent fraud and meet legal obligations. Server logs are rotated and kept for a short period. Session records are deleted when you log out or when they expire. Public blockchain records and public listings cannot be removed from the blockchain or third-party caches.')],
+      ['9. Security', docPara('We use HTTPS, server-side validation, magic-byte checks on uploads, rate limits, non-custodial wallet flows and access controls for the admin area. No method of transmission or storage is completely secure, and you use the site at your own risk. If you suspect a vulnerability, please report it through the contact page instead of exploiting it.')],
+      ['10. Your rights', docPara('Depending on where you live, you may have the right to access, correct, delete, restrict or object to the processing of your personal data, to data portability, to withdraw consent, and to complain to your local data protection authority. To make a request, contact us through the contact page. We may need to verify your wallet ownership or request details before acting. Some data (for example blockchain records and completed listing information) cannot be erased from public ledgers or restored once deleted from our database.')],
+      ['11. Children', docPara('TDEX is not directed to children and is not intended for anyone under 18. We do not knowingly collect personal data from children. If you believe a child has provided us data, contact us and we will delete it.')],
+      ['12. International transfers', docPara('Our providers may store and process data in countries other than yours, including the United States. Where required, we rely on appropriate safeguards for those transfers. By using the site you understand that your data may be handled in those locations.')],
+      ['13. Changes to this policy', docPara('We may update this policy as the service changes. The "Last updated" date at the top shows the current version. Significant changes will be highlighted on this page or in the site footer.')],
+      ['14. Contact', docPara('Privacy questions and data requests: ', h('a', { href: '/contact', onclick: (e) => { e.preventDefault(); go('/contact'); } }, 'contact page'), cfg.contactEmail ? [' or ', h('a', { href: `mailto:${cfg.contactEmail}` }, cfg.contactEmail), '.'] : '.', socials.length ? [' You can also reach us on ', ...socials.flatMap((s, i) => [i ? ', ' : '', extLink(s.url, s.label)]), '.'] : '')],
+    ],
+    extra: h('div', { class: 'row doc-cta' }, h('a', { href: '/about' }, 'About TDEX'), h('span', { class: 'soft' }, '·'), h('a', { href: '/terms' }, 'Terms of Service'), h('span', { class: 'soft' }, '·'), h('a', { href: '/contact' }, 'Contact')),
+  });
+}
+
+function contactPage() {
+  const gh = (cfg.github || 'https://github.com/AustinPower3224/TDEX-').replace(/\/+$/, '');
+  const issues = `${gh}/issues`;
+  const newIssue = `${issues}/new`;
+  const socials = (cfg.socials || []).filter((s) => s.id !== 'github');
+  const subject = h('input', { type: 'text', maxlength: 140, placeholder: 'What is it about?' });
+  const message = h('textarea', { rows: 6, maxlength: 4000, placeholder: 'Tell us what happened, which coin or order it concerns, and any transaction signature or mint address.' });
+  const open = h('a', { class: 'btn', href: newIssue, target: '_blank', rel: 'noopener noreferrer' }, 'Open GitHub issue');
+  const sync = () => {
+    const title = subject.value.trim() || 'Contact from the TDEX website';
+    const body = message.value.trim() || 'Hi TDEX team,';
+    open.href = `${newIssue}?title=${encodeURIComponent(`[Contact] ${title}`)}&body=${encodeURIComponent(`${body}\n\n---\nSent from the TDEX contact page.`)}`;
+  };
+  subject.addEventListener('input', sync);
+  message.addEventListener('input', sync);
+  sync();
+
+  const channels = [];
+  channels.push(['GitHub issues', docPara('The fastest way to reach us for bugs, payment or launch problems, listing corrections and takedown requests. Issues are public, so never include private keys, seed phrases or personal secrets. ', extLink(issues, 'Open an issue'))]);
+  if (cfg.contactEmail) channels.push(['Email', docPara('Prefer email? Write to ', h('a', { href: `mailto:${cfg.contactEmail}` }, cfg.contactEmail), '. We usually reply within a few business days.')]);
+  if (socials.length) channels.push(['Social profiles', docPara('Follow updates and send us a message on ', ...socials.flatMap((s, i) => [i ? ', ' : '', extLink(s.url, s.label)]), '.')]);
+  channels.push(['Source code', docPara('TDEX is open source under the MIT license. Browse the code, open a pull request or check what the server does on ', extLink(gh, 'GitHub'), '.')]);
+
+  docPage({
+    title: 'Contact',
+    eyebrow: 'Support',
+    lead: 'Questions, bug reports, listing fixes, takedown requests or partnership ideas — reach the person behind TDEX through any of the channels below.',
+    blocks: [
+      ...channels,
+      ['What to include', docBullets([
+        'For listings or boosts: the coin page link, the order link (if you have one) and the transaction signature.',
+        'For launches: the mint address, the pump.fun link and roughly what time the launch happened.',
+        'For takedowns: the link to the content, what right is infringed and evidence that you own it or are authorised to act for the owner.',
+        'For bugs or security: the page, what you expected, what happened and (if possible) the browser you used. Please report security issues privately rather than posting exploit details publicly.',
+      ])],
+      ['Send a message through GitHub', docPara('Fill this in and press the button to open a pre-filled public issue on our GitHub repository. You need a GitHub account to post it. The message is public, so do not include confidential information.'),
+        h('div', { class: 'contact-form' },
+          h('label', null, 'Subject', subject),
+          h('label', null, 'Message', message),
+          h('div', { class: 'row', style: { marginTop: '14px' } }, open, h('span', { class: 'soft small' }, 'Opens github.com in a new tab')))],
+    ],
+    extra: h('div', { class: 'row doc-cta' }, h('a', { href: '/about' }, 'About TDEX'), h('span', { class: 'soft' }, '·'), h('a', { href: '/terms' }, 'Terms of Service'), h('span', { class: 'soft' }, '·'), h('a', { href: '/privacy' }, 'Privacy Policy')),
+  });
+}
+
 // ---------- admin ----------
 const ADMIN_ACTIONS = {
   planning: [['approve', 'Approve'], ['reject', 'Reject']],
@@ -2267,6 +2465,7 @@ async function route() {
   if (!cfg) return;
   if (cleanup) { cleanup(); cleanup = null; }
   drawHeader();
+  drawFooter();
   const parts = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const [a, b, c] = parts;
   if (!a) return homePage();
@@ -2278,6 +2477,10 @@ async function route() {
   if (a === 'list') return listPage();
   if (a === 'account') return accountPage();
   if (a === 'how') return howPage();
+  if (a === 'about') return aboutPage();
+  if (a === 'terms') return termsPage();
+  if (a === 'privacy') return privacyPage();
+  if (a === 'contact') return contactPage();
   if (a === 'admin') return adminPage();
   if (a === 'order' && b) return orderPage(b);
   if (cfg.chains.some((c) => c.id === a) && b) return poolPage(a, b);

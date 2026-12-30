@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Resvg } from '@resvg/resvg-js';
-import { config, chains, chainById } from './config.js';
+import { config, chains, chainById, publicSocials, publicContact } from './config.js';
 import { dbGet, dbAll } from './db.js';
 import { poolByAddress, poolForToken } from './market.js';
 
@@ -68,6 +68,10 @@ export async function metaForPath(rawPath) {
     stats: ['Live stats', `Paid listings, boosts and USDC volume counted on-chain. Listing price $${config.prices.info}.`],
     list: [`List your coin — $${config.prices.info}`, `Add your coin's story, links, logo and banner and get promoted across ${site}. Pay in USDC on Solana — no wallet connection needed.`],
     how: ['How it works', `How paid coin listings, USDC checkout, ads and boosts work on ${site}.`],
+    about: ['About', `What ${site} is, how paid listings and the pump.fun launcher work, how it is funded and where the open-source code lives.`],
+    terms: ['Terms of Service', `The terms that apply when you use ${site}, list a coin, buy a boost or launch a token.`],
+    privacy: ['Privacy Policy', `What data ${site} collects, why, who processes it and the choices you have.`],
+    contact: ['Contact', `Get in touch with the ${site} team for support, bug reports, content takedowns or partnerships.`],
     portfolio: ['Portfolio lookup', 'Paste any Solana wallet address and see its tokens and value — read-only, no wallet connection.'],
     login: ['Log in', `Connect a wallet to keep your ${site} orders together. Optional — listings can be paid without connecting.`],
     account: ['My coins', `Your ${site} orders and listings.`, 'noindex,nofollow'],
@@ -144,6 +148,16 @@ export function injectHtml(template, meta) {
       url: meta.url,
       about: { '@type': 'Thing', name: `${meta.coinName} (${meta.symbol})` },
     };
+    tags.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`);
+  } else {
+    const ld = {
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: config.siteName,
+      url: `${config.publicUrl}/`,
+      sameAs: publicSocials.map((s) => s.url),
+    };
+    if (publicContact.email) ld.email = publicContact.email;
     tags.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`);
   }
   let html = template.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escHtml(meta.title)}</title>`);
@@ -315,6 +329,10 @@ export async function sitemapXml() {
     { loc: `${base}/stats`, pri: '0.6', freq: 'daily' },
     { loc: `${base}/list`, pri: '0.8', freq: 'weekly' },
     { loc: `${base}/how`, pri: '0.6', freq: 'monthly' },
+    { loc: `${base}/about`, pri: '0.7', freq: 'monthly' },
+    { loc: `${base}/contact`, pri: '0.6', freq: 'monthly' },
+    { loc: `${base}/terms`, pri: '0.4', freq: 'monthly' },
+    { loc: `${base}/privacy`, pri: '0.4', freq: 'monthly' },
     { loc: `${base}/portfolio`, pri: '0.7', freq: 'weekly' },
   ];
   let rows = [];

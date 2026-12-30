@@ -26,6 +26,7 @@ Built with Fastify + libSQL/Turso + vanilla JS. No framework, no build step, no 
 - **Coin images** — logo and banner upload, validated by magic bytes, resized in the browser before upload and stored in the database and served from `/uploads/`.
 - **Instant approval** — once the USDC payment is verified on-chain the order is approved automatically (`AUTO_APPROVE=true` by default) and the listing appears in the Promoted strip. Set `AUTO_APPROVE=false` to keep the manual review step. If the server is not configured for auto-approve, or a payment is weird, the manual review flow still exists.
 - **Telegram auto-post** — once a listing or boost is paid, the bot posts it to your channel/group with links and a tracked `/go/:orderId` button (set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`).
+- **About, Terms, Privacy and Contact pages** — dedicated `/about`, `/terms`, `/privacy` and `/contact` pages in the footer alongside "How it works". The GitHub repository is linked in the header, footer and About page; optional X, Telegram and Discord profiles appear in the footer and on Contact once set (`SOCIAL_X`, `SOCIAL_TELEGRAM`, `SOCIAL_DISCORD`). Contact works out of the box through pre-filled GitHub issues and can also show a `CONTACT_EMAIL`.
 - **Dynamic SEO / social previews** — every coin page is server-rendered with its own title, description, canonical URL, Open Graph and Twitter tags, JSON-LD, and a generated 1200×630 PNG (`/og/:chain/:address.png`). `robots.txt` + `sitemap.xml` list paid coins.
 - **Embeddable badge** — `/badge/:chain/:address.svg` renders a "Paid listing on TDEX" badge; coin pages include a copy-paste snippet.
 - **Read-only portfolio** (`/portfolio`) — paste any Solana wallet address to see SOL + SPL/Token-2022 balances valued with DexScreener prices. No connection, no signature.
@@ -85,6 +86,9 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `AI_API_KEY` | Bearer token for `AI_API_URL` (not needed for the free default) |
 | `AI_MODEL` | Model name sent to `AI_API_URL` (default `llama-3.3-70b-versatile`) |
 | `PUBLIC_URL` | Public origin used in canonical/OG tags, badge, Telegram posts and the sitemap (defaults to `RENDER_EXTERNAL_URL`, then `https://tdex.onrender.com`) |
+| `GITHUB_URL` | Repository linked in the header, footer, About page and contact form (default `https://github.com/AustinPower3224/TDEX-`) |
+| `CONTACT_EMAIL` | Optional public email shown on `/contact` and in the Privacy Policy; when empty, contact goes through GitHub issues |
+| `SOCIAL_X` / `SOCIAL_TELEGRAM` / `SOCIAL_DISCORD` | Optional social profiles shown in the footer and on `/contact`. X and Telegram accept a full URL or `@handle`; Discord needs a full `https://` invite/profile URL. Leave empty to hide |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Bot token and target chat/channel id (e.g. `-1001234567890` or `@channelname`) for auto-posting paid listings and boosts. Leave empty to disable |
 
 Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`) and can be overridden with env vars `INFO_PRICE`, `BOOSTS`, `CUT_PERCENT`. Defaults: listing $45, boosts 22.5/45/90/225/450, cut 15% — priced 10% under the $50 / $25–$500 competitor.
@@ -93,7 +97,7 @@ Prices and fee live in `server/config.js` (`config.prices`, `config.cutPercent`)
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| GET | `/api/config` | — | Site config: chains, prices, fee, payment status |
+| GET | `/api/config` | — | Site config: chains, prices, fee, payment status, GitHub URL, contact email and configured social links |
 | GET | `/api/search?q=` | — | Search pools (GeckoTerminal) |
 | GET | `/api/pool/:chain/:address` | — | Pool data, token info, paid listing |
 | GET | `/api/screener/:chain?tab=new\|top` | — | Screener pairs (up to 48, new + top volume) with `socials`, `buys`, `sells` |
@@ -219,7 +223,7 @@ server/
   assets/       SpaceGrotesk.ttf (font for OG images)
 web/
   index.html    app shell with <!--SEO--><!--/SEO--> marker for server-injected meta
-  app.js        tiny router + pages (home, explore screener, coin, portfolio, launch, list, order, stats…)
+  app.js        tiny router + pages (home, explore screener, coin, portfolio, launch, list, order, stats, about, terms, privacy, contact…)
   wallet.js     MetaMask / Phantom glue
   styles.css
 ```
