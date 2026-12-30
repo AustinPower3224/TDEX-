@@ -12,7 +12,7 @@ import {
 } from '@solana/web3.js';
 import { config } from './config.js';
 import { dbGet, dbAll, dbRun, now } from './db.js';
-import { getSolanaTx, solConnection } from './payments.js';
+import { getSolanaTx, solConnections } from './payments.js';
 import { sameWallet } from './auth.js';
 
 // The pump SDK's ESM entry breaks on Node's CJS named-export detection (@coral-xyz/anchor); the CJS build loads fine.
@@ -147,11 +147,42 @@ const metadataFor = (r) => {
 };
 
 // ---------- on-chain helpers ----------
+// Public Solana RPCs rate-limit cloud IPs at random, so every call walks the pool (configured SOLANA_RPC first,
+// then free public fallbacks) and only fails when all of them do.
+async function rpcAny(fn) {
+  let lastErr = null;
+  for (const conn of solConnections()) {
+    try { return await fn(conn); } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('No Solana RPC configured');
+}
+const NOT_FOUND_RE = /not found|could not find|invalid param/i;
+const isRpcTransportError = (e) => {
+  const msg = String(e?.message || e);
+  if (/simulation failed|transaction simulation|blockhash not found|block height exceeded|invalid transaction/i.test(msg)) return false;
+  return /429|too many requests|503|502|504|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket|timeout|aborted|network/i.test(msg);
+};
+
+async function getTxAny(signature) {
+  let lastErr = null, sawNotFound = false;
+  for (const conn of solConnections()) {
+    try {
+      const tx = await getSolanaTx(conn, signature);
+      if (tx) return tx;
+      sawNotFound = true;
+    } catch (e) {
+      if (NOT_FOUND_RE.test(String(e?.message || e))) { sawNotFound = true; continue; }
+      lastErr = e;
+    }
+  }
+  if (lastErr && !sawNotFound) throw lastErr;
+  return null;
+}
+
 async function refreshSubmitted(row) {
   if (!row || row.status !== 'submitted' || !row.create_tx) return row;
-  const conn = solConnection();
   try {
-    const res = await conn.getSignatureStatuses([row.create_tx], { searchTransactionHistory: true });
+    const res = await rpcAny((conn) => conn.getSignatureStatuses([row.create_tx], { searchTransactionHistory: true }));
     const st = res?.value?.[0];
     if (st) {
       if (st.err) {
@@ -170,13 +201,10 @@ async function refreshSubmitted(row) {
 
 async function verifyLaunchPayment(row, signature) {
   if (!config.treasurySol) throw bad(503, 'Treasury wallet is not configured.');
-  const conn = solConnection();
   let tx;
   try {
-    tx = await getSolanaTx(conn, signature);
-  } catch (e) {
-    const msg = String(e?.message || e);
-    if (/not found|could not find|invalid param/i.test(msg)) throw bad(409, 'Payment not found yet. Wait a moment and try again.');
+    tx = await getTxAny(signature);
+  } catch {
     throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.');
   }
   if (!tx) throw bad(409, 'Payment not found yet. Wait a moment and try again.');
@@ -221,15 +249,17 @@ async function verifyLaunchPayment(row, signature) {
 
 async function buildCreateTx(row) {
   if (!row.mint_secret) throw bad(409, 'This launch is already finished.');
-  const conn = solConnection();
-  const sdk = new PumpSdk(conn);
-  const online = new OnlinePumpSdk(conn);
-  let global;
+  let global, blockhash, conn;
   try {
-    global = await online.fetchGlobal();
+    ({ global, blockhash, conn } = await rpcAny(async (c) => ({
+      global: await new OnlinePumpSdk(c).fetchGlobal(),
+      blockhash: (await c.getLatestBlockhash('confirmed')).blockhash,
+      conn: c,
+    })));
   } catch {
     throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.');
   }
+  const sdk = new PumpSdk(conn);
   const mintKp = Keypair.fromSecretKey(bs58.decode(row.mint_secret));
   const user = new PublicKey(row.wallet_address);
   const devBuy = BigInt(Number(row.dev_buy_lamports) || 0);
@@ -250,12 +280,6 @@ async function buildCreateTx(row) {
     }
   } catch (e) {
     throw bad(400, `Could not prepare the pump.fun creation: ${String(e?.message || e).slice(0, 220)}`);
-  }
-  let blockhash;
-  try {
-    ({ blockhash } = await conn.getLatestBlockhash('confirmed'));
-  } catch {
-    throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.');
   }
   const compile = (withPriority) => {
     const ixs = [ComputeBudgetProgram.setComputeUnitLimit({ units: devBuy > 0n ? 600_000 : 400_000 })];
@@ -388,9 +412,8 @@ export function registerLaunch(app) {
       await dbRun("UPDATE launches SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'draft'", now(), row.id);
       return { paid: true };
     }
-    const conn = solConnection();
     let blockhash;
-    try { ({ blockhash } = await conn.getLatestBlockhash('confirmed')); }
+    try { blockhash = await rpcAny(async (conn) => (await conn.getLatestBlockhash('confirmed')).blockhash); }
     catch { throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.'); }
     const from = new PublicKey(row.wallet_address);
     const tx = new Transaction({ feePayer: from, recentBlockhash: blockhash }).add(
@@ -462,15 +485,23 @@ export function registerLaunch(app) {
     signature, now(), row.id, signature, row.id);
     if (!res?.rowsAffected) throw bad(409, 'Could not record this transaction. Try again.');
     if (raw) {
-      const conn = solConnection();
-      try {
-        await conn.sendRawTransaction(raw, { skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 3 });
-      } catch (e) {
+      let sent = false, sendErr = null;
+      for (const conn of solConnections()) {
+        try {
+          await conn.sendRawTransaction(raw, { skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 3 });
+          sent = true;
+          break;
+        } catch (e) {
+          sendErr = e;
+          if (!isRpcTransportError(e)) break;
+        }
+      }
+      if (!sent) {
         // Not broadcast: roll back to 'paid' so the user can try again (nothing was created, no rent was spent).
         await dbRun("UPDATE launches SET status = 'paid', create_tx = NULL, submitted_at = NULL WHERE id = ? AND status = 'submitted'", row.id);
-        const msg = String(e?.message || e);
-        req.log.warn({ err: e, launch: row.id }, 'launch sendRawTransaction failed');
-        if (/simulation failed|blockhash not found|block height exceeded|invalid transaction/i.test(msg)) {
+        const msg = String(sendErr?.message || sendErr || 'unknown error');
+        req.log.warn({ err: sendErr, launch: row.id }, 'launch sendRawTransaction failed');
+        if (/simulation failed|transaction simulation|blockhash not found|block height exceeded|invalid transaction|BlockhashNotFound/i.test(msg)) {
           throw bad(422, `The network rejected the creation transaction (${msg.replace(/\s+/g, ' ').slice(0, 200)}). Nothing was created — you can try again.`);
         }
         throw bad(503, 'Solana RPC is temporarily unavailable. Try again in a moment.');

@@ -17,6 +17,10 @@ const ERC20_ABI = parseAbi([
 
 const baseClient = () => createPublicClient({ chain: base, transport: http(config.baseRpc) });
 export const solConnection = () => new Connection(config.solanaRpc, 'confirmed');
+// Primary RPC first, then free public fallbacks (public endpoints rate-limit/block cloud IPs at random; the launcher
+// and payment verification walk this list instead of failing on a single provider).
+export const solConnections = () => [...new Set([config.solanaRpc, ...config.solanaRpcFallbacks].filter(Boolean))]
+  .map((url) => new Connection(url, 'confirmed'));
 
 // Fetch a parsed Solana transaction across message versions. Mainnet now produces version 1 transactions
 // (and will produce newer ones); web3.js v1 throws "Transaction version (N) is not supported" whenever the

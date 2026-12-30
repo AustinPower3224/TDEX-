@@ -66,6 +66,7 @@ To try the checkout without money, set `PAYMENTS_ENABLED=false`; orders can stil
 | `TREASURY_EVM` | Wallet that receives USDC on Base |
 | `TREASURY_SOL` | Wallet that receives USDC on Solana and launch fees (SOL) from `/launch` |
 | `BASE_RPC` / `SOLANA_RPC` | Used to verify payments (use a paid RPC in production) |
+| `SOLANA_RPC_FALLBACKS` | Comma-separated Solana RPC URLs tried in order when `SOLANA_RPC` rate-limits or is down (default: publicnode, leorpc). Used by the launcher and launch-fee verification |
 | `SOLANA_TX_VERSION` | Highest Solana transaction version the scanner accepts (default `1`; mainnet USDC transfers are version 1 transactions and web3.js rejects a lower limit). Auto-bumps if an even newer version appears on-chain |
 | `PAYMENTS_ENABLED` | `false` disables checkout |
 | `DATA_DIR` | Where the local `tdex.db` lives when Turso is not configured (default `./data`) |
@@ -156,7 +157,7 @@ The launcher lets any Phantom wallet create a pump.fun coin from `/launch`. The 
 3. **Create:** `POST /api/launch/:id/build` builds a v0 transaction with `ComputeBudget` + pump.fun `create_v2` (`@pump-fun/pump-sdk`), or `create_v2` + buy when a dev buy is set. The one-time mint keypair pre-signs it; the user signs in Phantom (`solana:signTransaction`, falling back to `solana:signAndSendTransaction`) and `POST /api/launch/:id/submit` broadcasts it (`sendRawTransaction` with preflight) and records the signature. If the broadcast is rejected nothing is created and the launch stays `paid` so the user can retry without paying the fee again; a submitted tx that fails or is dropped is marked `failed` and can also be retried.
 4. The launch page polls `GET /api/launch/:id`; when the signature confirms the launch becomes `confirmed` (mint keypair deleted) and links to pump.fun, DexScreener, Solscan and `/solana/:mint`. The metadata JSON (including the token-2022 mint) is public at `GET /m/:code`, so pump.fun and explorers can resolve the name, ticker, image and socials.
 
-The launch fee is a non-refundable service fee: rent and network fees are paid directly by the creator's wallet in the creation transaction; the fee transaction is separate so the create+buy transaction stays under Solana's 1232-byte limit.
+The launch fee is a non-refundable service fee: rent and network fees are paid directly by the creator's wallet in the creation transaction; the fee transaction is separate so the create+buy transaction stays under Solana's 1232-byte limit. Every Solana RPC call made by the launcher walks `solConnections()` (`SOLANA_RPC` first, then `SOLANA_RPC_FALLBACKS`) so a rate-limited public endpoint does not break a launch.
 
 ## Admin
 
