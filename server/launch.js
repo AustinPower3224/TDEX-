@@ -38,35 +38,40 @@ async function fetchJson(url) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const positive = (...vals) => vals.map(Number).find((v) => Number.isFinite(v) && v > 0) || 0;
+const cachePut = (key, value) => dbRun(`INSERT INTO market_cache (key, value, stored_at) VALUES (?, ?, ?)
+  ON CONFLICT(key) DO UPDATE SET value = excluded.value, stored_at = excluded.stored_at`, key, String(value), Date.now()).catch(() => {});
+const cacheGet = async (key) => {
+  try { const row = await dbGet('SELECT value FROM market_cache WHERE key = ?', key); return Number(row?.value) || 0; } catch { return 0; }
+};
+
 export async function solEurRate() {
   if (rateMemo.rate && Date.now() - rateMemo.at < 5 * 60_000) return rateMemo.rate;
-  let rate = 0;
-  try {
-    const j = await fetchJson('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=eur');
-    const v = Number(j?.solana?.eur);
-    if (v > 0) rate = v;
-  } catch { /* try the next source */ }
-  if (!rate) {
-    try {
-      const [b, f] = await Promise.all([
-        fetchJson('https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT'),
-        fetchJson('https://api.frankfurter.app/latest?from=EUR&to=USD'),
-      ]);
-      const usd = Number(b?.price), eurUsd = Number(f?.rates?.USD);
-      if (usd > 0 && eurUsd > 0) rate = usd / eurUsd;
-    } catch { /* fall back to the last cached rate */ }
+  // Several independent sources in parallel; a blocked/rate-limited provider (common on cloud IPs) does not break pricing.
+  const get = (url) => fetchJson(url).catch(() => null);
+  const [cg, gt, fxDev, fxEr, fxApp, bn] = await Promise.all([
+    get('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=eur'),
+    get(`https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/${SOL_MINT}`),
+    get('https://api.frankfurter.dev/v1/latest?from=EUR&to=USD'),
+    get('https://open.er-api.com/v6/latest/EUR'),
+    get('https://api.frankfurter.app/latest?from=EUR&to=USD'),
+    get('https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT'),
+  ]);
+  const cgRate = positive(cg?.solana?.eur);
+  const solUsd = positive(gt?.data?.attributes?.token_prices?.[SOL_MINT], bn?.price);
+  const eurUsd = positive(fxDev?.rates?.USD, fxEr?.rates?.USD, fxApp?.rates?.USD);
+  if (eurUsd > 0) cachePut('eur_usd', eurUsd);
+  let rate = cgRate;
+  if (!rate && solUsd && eurUsd) rate = solUsd / eurUsd;
+  if (!rate && solUsd) {
+    const cachedFx = await cacheGet('eur_usd');
+    if (cachedFx > 0) rate = solUsd / cachedFx;
   }
-  if (!rate) {
-    try {
-      const row = await dbGet("SELECT value FROM market_cache WHERE key = 'sol_eur'");
-      const v = Number(row?.value);
-      if (v > 0) rate = v;
-    } catch { /* ignore */ }
-  }
+  if (!rate) rate = await cacheGet('sol_eur');
   if (!rate) throw bad(503, 'The SOL price is unavailable right now. Try again in a moment.');
   rateMemo = { rate, at: Date.now() };
-  dbRun(`INSERT INTO market_cache (key, value, stored_at) VALUES ('sol_eur', ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, stored_at = excluded.stored_at`, String(rate), Date.now()).catch(() => {});
+  cachePut('sol_eur', rate);
   return rate;
 }
 const feeLamports = (feeEur, solEur) => (feeEur > 0 ? Math.ceil((feeEur / solEur) * 1e9) : 0);
