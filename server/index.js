@@ -346,34 +346,46 @@ app.get('/privacy', sendPage);
 app.get('/contact', sendPage);
 
 app.get('/api/_diag/upstreams', async () => {
+  const gecko = 'https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1';
+  const dex = 'https://api.dexscreener.com/latest/dex/search?q=bonk';
+  const enc = encodeURIComponent;
   const probes = [
-    ['gecko-trending', 'https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?duration=24h&page=1'],
-    ['gecko-new', 'https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1'],
-    ['gecko-pools', 'https://api.geckoterminal.com/api/v2/networks/solana/pools?sort=h24_volume_usd_desc&page=1'],
-    ['gecko-search', 'https://api.geckoterminal.com/api/v2/search/pools?query=bonk&page=1'],
-    ['gecko-pool', 'https://api.geckoterminal.com/api/v2/networks/solana/pools/F5unn2bLmvsvYVCtgT9Qbnw2fDam1rZ1cTYHawkLN95P'],
-    ['gecko-trades', 'https://api.geckoterminal.com/api/v2/networks/solana/pools/F5unn2bLmvsvYVCtgT9Qbnw2fDam1rZ1cTYHawkLN95P/trades'],
-    ['dex-boosts-latest', 'https://api.dexscreener.com/token-boosts/latest/v1'],
-    ['dex-profiles-latest', 'https://api.dexscreener.com/token-profiles/latest/v1'],
-    ['dex-boosts-top', 'https://api.dexscreener.com/token-boosts/top/v1'],
-    ['dex-search', 'https://api.dexscreener.com/latest/dex/search?q=bonk'],
-    ['dex-tokens-latest', 'https://api.dexscreener.com/latest/dex/tokens/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'],
-    ['dex-tokens-v1', 'https://api.dexscreener.com/tokens/v1/solana/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'],
-    ['dex-pairs', 'https://api.dexscreener.com/latest/dex/pairs/solana/F5unn2bLmvsvYVCtgT9Qbnw2fDam1rZ1cTYHawkLN95P'],
-    ['jup-search', 'https://lite-api.jup.ag/tokens/v2/search?query=bonk'],
-    ['jup-price', 'https://lite-api.jup.ag/price/v3?ids=DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'],
+    ['allorigins-gecko', `https://api.allorigins.win/raw?url=${enc(gecko)}`],
+    ['allorigins-dex', `https://api.allorigins.win/raw?url=${enc(dex)}`],
+    ['codetabs-gecko', `https://api.codetabs.com/v1/proxy?quest=${enc(gecko)}`],
+    ['codetabs-dex', `https://api.codetabs.com/v1/proxy?quest=${enc(dex)}`],
+    ['corsproxy-gecko', `https://corsproxy.io/?url=${enc(gecko)}`],
+    ['corsproxy-dex', `https://corsproxy.io/?url=${enc(dex)}`],
+    ['corslol-gecko', `https://api.cors.lol/?url=${enc(gecko)}`],
+    ['corslol-dex', `https://api.cors.lol/?url=${enc(dex)}`],
+    ['jina-gecko', `https://r.jina.ai/${gecko}`],
+    ['jina-dex', `https://r.jina.ai/${dex}`],
+    ['thingproxy-gecko', `https://thingproxy.freeboard.io/fetch/${gecko}`],
+    ['whateverorigin-gecko', `https://whateverorigin.org/get?url=${enc(gecko)}`],
+    ['corsworkers-gecko', `https://test.cors.workers.dev/?${gecko}`],
+    ['corsworkers-dex', `https://test.cors.workers.dev/?${dex}`],
+    ['jup-cat-trending', 'https://lite-api.jup.ag/tokens/v2/toptrending/24h?limit=20'],
+    ['jup-cat-traded', 'https://lite-api.jup.ag/tokens/v2/toptraded/24h?limit=20'],
+    ['jup-cat-organic', 'https://lite-api.jup.ag/tokens/v2/toporganicscore/24h?limit=20'],
+    ['jup-recent', 'https://lite-api.jup.ag/tokens/v2/recent'],
   ];
-  const out = await Promise.all(probes.map(async ([name, url]) => {
+  const probe = async ([name, url]) => {
     const t = Date.now();
     try {
-      const r = await fetch(url, { headers: { accept: 'application/json', 'user-agent': 'tdex/0.1' }, signal: AbortSignal.timeout(9000) });
+      const r = await fetch(url, { headers: { accept: 'application/json', 'user-agent': 'tdex/0.1' }, signal: AbortSignal.timeout(10000) });
       const body = await r.text();
-      return { name, status: r.status, ms: Date.now() - t, len: body.length, snippet: body.replace(/\s+/g, ' ').slice(0, 180), ra: r.headers.get('retry-after'), rl: r.headers.get('x-ratelimit-remaining') || r.headers.get('ratelimit-remaining'), cf: r.headers.get('cf-ray') || '', server: r.headers.get('server') || '' };
+      return { name, status: r.status, ms: Date.now() - t, len: body.length, snippet: body.replace(/\s+/g, ' ').slice(0, 140) };
     } catch (e) {
-      return { name, err: String(e.message).slice(0, 160), ms: Date.now() - t };
+      return { name, err: String(e.message).slice(0, 140), ms: Date.now() - t };
     }
-  }));
-  return out;
+  };
+  const other = await Promise.all(probes.filter(([n]) => !n.startsWith('jup-')).map(probe));
+  const jup = [];
+  for (const p of probes.filter(([n]) => n.startsWith('jup-'))) {
+    jup.push(await probe(p));
+    await new Promise((res) => setTimeout(res, 1300));
+  }
+  return [...other, ...jup];
 });
 
 app.setNotFoundHandler((req, reply) => {
